@@ -32,6 +32,8 @@ Status: early implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin
 
 Run Gradle with `JAVA_HOME=/usr/lib/jvm/java-21-openjdk`.
 
+CI builds on JDK 21 with Android SDK `platforms;android-37.1` and `build-tools;37.0.0` via `.github/workflows/ci.yml`. Releases are published by `.github/workflows/release.yml` on `v*` tags; release signing reads `HUGIN_RELEASE_STORE_FILE`, `HUGIN_RELEASE_STORE_PASSWORD`, `HUGIN_RELEASE_KEY_ALIAS`, `HUGIN_RELEASE_KEY_PASSWORD` from environment (GitHub secrets).
+
 ## Development rules
 
 1. SOLID — sound OOP design

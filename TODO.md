@@ -95,9 +95,8 @@
 - [ ] Проверка полного цикла с подключённой Bluetooth-гарнитурой и без неё (захват SCO и вывод A2DP проверены отдельно).
 
 ### Фаза 7 — CI и сопровождение
-- [ ] GitHub Actions: `JAVA_HOME 21`, Android SDK, кэш Gradle, `./gradlew :munin:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
-# при запущенном эмуляторе:
-./gradlew :app:connectedDebugAndroidTest`, `uv run pytest mcp/arxiv`.
+- [x] GitHub Actions: `.github/workflows/ci.yml` (JDK 21, Android SDK 37.1, кэш Gradle, `:munin:test`, `:app:testDebugUnitTest`, `:app:assembleDebug`, `:app:lintDebug`, artifact debug APK, тесты `mcp/arxiv` через uv) и `.github/workflows/release.yml` (по тегу `v*`: подписанные APK/AAB через secrets, проверка подписи, GitHub Release).
+- [x] Первый релиз `v0.1.0`: подписанные `hugin-0.1.0.apk` и `hugin-0.1.0.aab` в GitHub Releases.
 - [ ] Защита `main`, шаблон PR, обязательные проверки.
 - [ ] Обновлять `AGENTS.md` и этот `TODO.md` по мере закрытия фаз.
 

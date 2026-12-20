@@ -1,8 +1,12 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+val releaseStoreFile = System.getenv("HUGIN_RELEASE_STORE_FILE")?.let(::File)?.takeIf { it.isFile }
 
 android {
     namespace = "dev.fqinglars.hugin"
@@ -25,9 +29,23 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = System.getenv("HUGIN_RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("HUGIN_RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("HUGIN_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (releaseStoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

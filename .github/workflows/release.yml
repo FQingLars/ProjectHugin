@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and build tools
+        run: |
+          set -e
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          if command -v sdkmanager > /dev/null 2>&1; then
+            yes | sdkmanager --licenses > /dev/null || true
+            sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0"
+          else
+            ANDROID_CLI="$(command -v android)"
+            yes | "$ANDROID_CLI" sdk install platform-tools > /dev/null || true
+            yes | "$ANDROID_CLI" sdk install platforms/android-37.1 > /dev/null || true
+            yes | "$ANDROID_CLI" sdk install build-tools/37.0.0 > /dev/null || true
+          fi
+          test -d "$ANDROID_HOME/platforms/android-37.1"
+          test -d "$ANDROID_HOME/build-tools/37.0.0"
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HUGIN_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Secret HUGIN_RELEASE_KEYSTORE_BASE64 is missing"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/hugin-release.jks"
+          chmod 600 "$RUNNER_TEMP/hugin-release.jks"
+
+      - name: Build signed release
+        env:
+          HUGIN_RELEASE_STORE_FILE: ${{ runner.temp }}/hugin-release.jks
+          HUGIN_RELEASE_STORE_PASSWORD: ${{ secrets.HUGIN_RELEASE_STORE_PASSWORD }}
+          HUGIN_RELEASE_KEY_ALIAS: ${{ secrets.HUGIN_RELEASE_KEY_ALIAS }}
+          HUGIN_RELEASE_KEY_PASSWORD: ${{ secrets.HUGIN_RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :munin:test :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Verify APK signature and prepare assets
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --verbose app/build/outputs/apk/release/app-release.apk
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/hugin-${VERSION}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "dist/hugin-${VERSION}.aab"
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NOTES=".github/release-notes/${VERSION}.md"
+          if [ ! -f "$NOTES" ]; then
+            NOTES="$RUNNER_TEMP/release-notes.md"
+            printf 'Hugin %s\n' "$VERSION" > "$NOTES"
+          fi
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --title "Hugin ${VERSION}" \
+              --notes-file "$NOTES" \
+              --verify-tag
+          fi
