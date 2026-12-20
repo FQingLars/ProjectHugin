@@ -22,6 +22,7 @@
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
 - [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (39 JVM-тестов в `:app`).
+- [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
 - [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
 
 > Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована, покрыта JVM-тестами и проверена на эмуляторе Android 16 (API 36), включая перезапуск процесса.
@@ -37,11 +38,12 @@
 - [x] Тесты персистентности: перезапуск с тем же файлом БД, миграции, TTL, удаление, сквозной сценарий `MemoryToolCatalog`.
 - [x] Инструментальные тесты `AndroidSqlDatabase` на эмуляторе (Android 16 / API 36): 4 теста + двухфазная проверка с `am force-stop` (данные сохраняются после перезапуска процесса).
 
-### Фаза 3 — внешний MCP-сервер arXiv (Python/FastMCP)
-- [ ] Создать `mcp/arxiv/` с `pyproject.toml` и pytest (проверить совместимость FastMCP с Python 3.14; при необходимости закрепить 3.12/3.13 через `uv`).
-- [ ] `arxiv.fetch_and_rank`: фильтры по категориям/темам/авторам/исключениям, исключение уже виденных id, ранжирование, возврат топ-абстрактов.
-- [ ] `arxiv.download_pdf`: сохранение PDF в читаемую папку.
-- [ ] Проверка доступности arXiv API и MCP-эндпоинта из Беларуси; документация запуска.
+### Фаза 3 — внешний MCP-сервер arXiv (Python/FastMCP) — готово (24 pytest-теста)
+- [x] `mcp/arxiv/` с `pyproject.toml`, `uv.lock`, FastMCP 4.2.10 (uv выбрал Python 3.13; требуется >=3.12) и pytest.
+- [x] `fetch_and_rank` (`arxiv.fetch_and_rank` через неймспейс Hugin): фильтры categories/topics/authors, `exclude_themes`, `exclude_ids` (с версиями/URL), `lookback_days`, `limit`, ранжирование по темам/категориям/авторам/свежести, возврат топ-статей с абстрактами.
+- [x] `download_pdf` (`arxiv.download_pdf`): сохранение в `ARXIV_DOWNLOAD_DIR` (по умолчанию `~/Hugin/arxiv`), проверка `%PDF`, атомарная запись, повторное использование готового файла.
+- [x] Транспорты stdio / Streamable HTTP / SSE, README с переменными окружения; живой smoke-тест arXiv API и PDF прошёл (HTTP 200, PDF скачан).
+- [ ] Проверка доступности из сети Беларуси на месте (в dev-окружении `export.arxiv.org` и `arxiv.org/pdf` доступны; сервер рассчитан на домашний узел/VPN).
 
 ### Фаза 4 — Hugin: интерфейсы и агентный цикл без Android
 - [ ] Пакет `agent`/`core` в `:app` (чистый Kotlin, без Android API):

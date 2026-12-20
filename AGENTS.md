@@ -14,7 +14,7 @@ Status: early implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin
 
 - `munin/` — standalone memory library and tests (Kotlin/JVM, no Android dependencies)
 - `app/` — Android application (Hugin)
-- `mcp/` — remote MCP server backends (e.g. `mcp/arxiv/`), not created yet
+- `mcp/` — remote MCP server backends (`mcp/arxiv/` — FastMCP arXiv server)
 - `docs/` — protocol notes and design decisions, not created yet
 
 ## Build environment
@@ -27,7 +27,7 @@ Status: early implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin
 - Munin tests: `./gradlew :munin:test`
 - Hugin debug APK: `./gradlew :app:assembleDebug`
 - Everything: `./gradlew build`
-- arXiv MCP tests: `uv run pytest mcp/arxiv` (module not created yet)
+- arXiv MCP tests: `uv run --directory mcp/arxiv pytest`
 
 Run Gradle with `JAVA_HOME=/usr/lib/jvm/java-21-openjdk`.
 
