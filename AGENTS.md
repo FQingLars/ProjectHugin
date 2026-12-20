@@ -2,7 +2,7 @@
 
 Project Hugin — a voice-first Android agent harness (Hugin) with an embedded, Android-independent memory engine (Munin) and remote MCP servers.
 
-Status: scaffolded, pre-implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin 2.2.10) with `:app` (Android, compileSdk 37.1, minSdk 34, built-in Kotlin) and `:munin` (pure Kotlin/JVM) exists; no feature code or CI yet.
+Status: early implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin 2.2.10) has `:app` (Android, compileSdk 37.1, minSdk 34, built-in Kotlin; minimal placeholder activity) and `:munin` (pure Kotlin/JVM; models, ports, in-memory adapters, hybrid retriever, ContextAssembler, MCP tool catalog with JUnit 5 tests). No persistent storage or CI yet.
 
 ## Architecture
 
