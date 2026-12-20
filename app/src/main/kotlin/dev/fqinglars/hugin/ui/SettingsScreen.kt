@@ -328,7 +328,7 @@ private fun SessionSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.running) {
-            Text(text = "Сессия активна", style = MaterialTheme.typography.bodyLarge)
+            Text(text = "Сессия активна · " + state.phase.label, style = MaterialTheme.typography.bodyLarge)
             Text(
                 text = "Вход: " + (state.inputDeviceName ?: "Авто") +
                     " · чанков по 300 мс: " + state.chunksCaptured +

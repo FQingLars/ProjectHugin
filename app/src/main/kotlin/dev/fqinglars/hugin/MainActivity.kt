@@ -27,7 +27,7 @@ import dev.fqinglars.hugin.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
     private var pendingTrigger: VoiceTrigger? = null
-    private var pendingTileLaunch = false
+    private var pendingLaunchTrigger: VoiceTrigger? = null
     private var audioOutput: AndroidAudioOutput? = null
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -45,10 +45,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra(HuginTileService.EXTRA_START_VOICE_SESSION, false) == true) {
-            pendingTileLaunch = true
-            intent.removeExtra(HuginTileService.EXTRA_START_VOICE_SESSION)
-        }
+        pendingLaunchTrigger = extractLaunchTrigger(intent)
         val prefs = getSharedPreferences(HuginSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
         val settings = HuginSettingsStore(SharedPreferencesSettingsStorage(prefs))
         val audioSource = AndroidAudioDeviceSource(applicationContext)
@@ -70,19 +67,32 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (pendingTileLaunch) {
-            pendingTileLaunch = false
-            requestSessionStart(VoiceTrigger.QUICK_SETTINGS_TILE)
+        val trigger = pendingLaunchTrigger
+        if (trigger != null) {
+            pendingLaunchTrigger = null
+            requestSessionStart(trigger)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val trigger = extractLaunchTrigger(intent)
+        if (trigger != null) requestSessionStart(trigger)
+    }
+
+    private fun extractLaunchTrigger(intent: Intent?): VoiceTrigger? {
+        if (intent == null) return null
+        val triggerName = intent.getStringExtra(VoiceSessionService.EXTRA_LAUNCH_TRIGGER)
+        if (triggerName != null) {
+            intent.removeExtra(VoiceSessionService.EXTRA_LAUNCH_TRIGGER)
+            return VoiceTrigger.fromName(triggerName)
+        }
         if (intent.getBooleanExtra(HuginTileService.EXTRA_START_VOICE_SESSION, false)) {
             intent.removeExtra(HuginTileService.EXTRA_START_VOICE_SESSION)
-            requestSessionStart(VoiceTrigger.QUICK_SETTINGS_TILE)
+            return VoiceTrigger.QUICK_SETTINGS_TILE
         }
+        return null
     }
 
     private fun requestSessionStart(trigger: VoiceTrigger) {

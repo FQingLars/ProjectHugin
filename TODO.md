@@ -21,8 +21,9 @@
   - [x] список подключённых устройств ввода и вывода звука через `AudioManager`, обновление по `AudioDeviceCallback`;
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
-- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (39 JVM-тестов в `:app`).
+- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (68 JVM-тестов в `:app`).
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
+- [x] `VoiceInteractionService` + состояния сессии (`LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort) в `:app`.
 - [x] Агентное ядро Hugin в `:app` (чистый Kotlin): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry` + мост Munin, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator`, `MuninAgentMemory` (62 JVM-теста в `:app`).
 - [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
 
@@ -61,8 +62,9 @@
 - [x] Сохранение захваченной записи в WAV (`filesDir/recordings/hugin-*.wav`), финализация при остановке/ошибке, уведомление «Запись сохранена» с длительностью и отображение последней записи в UI.
 - [ ] Проверка сервиса и захвата на реальном устройстве/эмуляторе: разрешения, foreground-уведомление, Bluetooth SCO, поведение при отключении устройства.
 - [ ] Автоматическая остановка/перезапуск захвата при отключении выбранного устройства во время сессии.
-- [ ] `VoiceInteractionService` / `VoiceInteractionSessionService` для роли ассистента и кнопки гарнитуры (сейчас сервис принимает `HEADSET_BUTTON`, но системный триггер не подключён).
-- [ ] Расширить foreground service: тип `mediaPlayback`, состояния `LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort, интеграция со STT/LLM/TTS.
+- [x] `VoiceInteractionService` / `VoiceInteractionSessionService` / `VoiceInteractionSession` для роли ассистента и кнопки гарнитуры: `onShow` проверяет триггер `HEADSET_BUTTON` и запускает `VoiceSessionService` (fallback — `MainActivity` для запроса разрешения); `HuginRecognitionService` — заглушка, обязательная для метаданных. Проверено на Nothing Phone 4a: при активной роли ассистента `KEYCODE_ASSIST` запускает сессию (`Слушаю`, запись WAV), после остановки роль возвращена Firefox.
+- [x] Состояния сессии `LISTENING/THINKING/SPEAKING/FOLLOW_UP` (`VoiceSessionPhase`, `VoiceSessionStateMachine`, валидатор переходов, `VoiceSessionBus`) и `ACTION_ABORT`; UI показывает фазу, сервис пока ведёт только `LISTENING ↔ IDLE`.
+- [ ] Расширить foreground service: тип `mediaPlayback`, переводы фаз при интеграции со STT/LLM/TTS, abort во время ответа.
 - [x] `AudioTrack` (`AndroidAudioOutput`) и применение выбранного устройства вывода (`setPreferredDevice`, «Авто» — системный выбор); кнопка «Проверить вывод звука» проигрывает тон 440 Гц. Проверено на Nothing Phone 4a с A9pro-ANC (A2DP, 32 000 кадров доставлено, маршрут `AUDIO_DEVICE_OUT_BLUETOOTH_A2DP`).
 - [ ] Compose-оверлей сессии: partial-транскрипт, активные tool-call'ы, кнопка abort.
 - [ ] Отфильтровать/замапить служебные и дублирующиеся аудиоустройства в списке выбора (на Android 17 встречаются лишние записи «A069 / Аудиоустройство» и дубли встроенных устройств).

@@ -27,25 +27,129 @@ fun formatDuration(durationMs: Long): String {
     }
 }
 
+enum class VoiceSessionPhase(val label: String) {
+    IDLE("Ожидание"),
+    LISTENING("Слушаю"),
+    THINKING("Думаю"),
+    SPEAKING("Говорю"),
+    FOLLOW_UP("Жду продолжения"),
+}
+
+object VoiceSessionTransitions {
+    fun canTransition(from: VoiceSessionPhase, to: VoiceSessionPhase): Boolean {
+        if (from == to) return true
+        if (to == VoiceSessionPhase.IDLE) return true
+        return when (from) {
+            VoiceSessionPhase.IDLE -> to == VoiceSessionPhase.LISTENING
+            VoiceSessionPhase.LISTENING -> to == VoiceSessionPhase.THINKING
+            VoiceSessionPhase.THINKING -> to == VoiceSessionPhase.SPEAKING || to == VoiceSessionPhase.LISTENING
+            VoiceSessionPhase.SPEAKING -> to == VoiceSessionPhase.FOLLOW_UP || to == VoiceSessionPhase.LISTENING
+            VoiceSessionPhase.FOLLOW_UP -> to == VoiceSessionPhase.LISTENING || to == VoiceSessionPhase.THINKING
+        }
+    }
+
+    fun requireTransition(from: VoiceSessionPhase, to: VoiceSessionPhase) {
+        require(canTransition(from, to)) { "Invalid session phase transition: " + from + " -> " + to }
+    }
+}
+
 data class VoiceSessionState(
-    val running: Boolean = false,
+    val phase: VoiceSessionPhase = VoiceSessionPhase.IDLE,
     val trigger: VoiceTrigger? = null,
     val inputDeviceName: String? = null,
     val chunksCaptured: Long = 0,
     val bytesCaptured: Long = 0,
     val error: String? = null,
     val lastRecording: SavedRecording? = null,
-)
+) {
+    val running: Boolean
+        get() = phase != VoiceSessionPhase.IDLE
+}
 
-object VoiceSessionBus {
+class VoiceSessionStateMachine {
+    private val lock = Any()
     private val mutableState = MutableStateFlow(VoiceSessionState())
     val state: StateFlow<VoiceSessionState> = mutableState.asStateFlow()
 
-    fun update(transform: (VoiceSessionState) -> VoiceSessionState) {
-        mutableState.value = transform(mutableState.value)
+    fun start(trigger: VoiceTrigger, inputDeviceName: String): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        require(current.phase == VoiceSessionPhase.IDLE) { "Session is already running" }
+        VoiceSessionTransitions.requireTransition(current.phase, VoiceSessionPhase.LISTENING)
+        val updated = VoiceSessionState(
+            phase = VoiceSessionPhase.LISTENING,
+            trigger = trigger,
+            inputDeviceName = inputDeviceName,
+            lastRecording = current.lastRecording,
+        )
+        mutableState.value = updated
+        updated
     }
 
-    fun reset(error: String? = null) {
-        mutableState.value = VoiceSessionState(error = error, lastRecording = mutableState.value.lastRecording)
+    fun transitionTo(phase: VoiceSessionPhase): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        VoiceSessionTransitions.requireTransition(current.phase, phase)
+        val updated = if (phase == VoiceSessionPhase.IDLE) {
+            current.copy(
+                phase = VoiceSessionPhase.IDLE,
+                trigger = null,
+                inputDeviceName = null,
+                chunksCaptured = 0,
+                bytesCaptured = 0,
+            )
+        } else {
+            current.copy(phase = phase, error = null)
+        }
+        mutableState.value = updated
+        updated
     }
+
+    fun updateProgress(chunksDelta: Long = 1, bytesDelta: Long = 0): VoiceSessionState = synchronized(lock) {
+        require(chunksDelta >= 0 && bytesDelta >= 0) { "Progress deltas must not be negative" }
+        val current = mutableState.value
+        if (current.phase == VoiceSessionPhase.IDLE) return current
+        val updated = current.copy(
+            chunksCaptured = current.chunksCaptured + chunksDelta,
+            bytesCaptured = current.bytesCaptured + bytesDelta,
+        )
+        mutableState.value = updated
+        updated
+    }
+
+    fun finish(saved: SavedRecording? = null, error: String? = null): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        val updated = current.copy(
+            phase = VoiceSessionPhase.IDLE,
+            trigger = null,
+            inputDeviceName = null,
+            chunksCaptured = 0,
+            bytesCaptured = 0,
+            error = error,
+            lastRecording = saved ?: current.lastRecording,
+        )
+        mutableState.value = updated
+        updated
+    }
+
+    fun abort(): VoiceSessionState = finish(saved = null, error = null)
+
+    fun reset(error: String? = null): VoiceSessionState = finish(saved = null, error = error)
+}
+
+object VoiceSessionBus {
+    private val machine = VoiceSessionStateMachine()
+    val state: StateFlow<VoiceSessionState> = machine.state
+
+    fun start(trigger: VoiceTrigger, inputDeviceName: String): VoiceSessionState = machine.start(trigger, inputDeviceName)
+
+    fun transitionTo(phase: VoiceSessionPhase): VoiceSessionState = machine.transitionTo(phase)
+
+    fun updateProgress(chunksDelta: Long = 1, bytesDelta: Long = 0): VoiceSessionState =
+        machine.updateProgress(chunksDelta, bytesDelta)
+
+    fun finish(saved: SavedRecording? = null, error: String? = null): VoiceSessionState =
+        machine.finish(saved, error)
+
+    fun abort(): VoiceSessionState = machine.abort()
+
+    fun reset(error: String? = null): VoiceSessionState = machine.reset(error)
 }

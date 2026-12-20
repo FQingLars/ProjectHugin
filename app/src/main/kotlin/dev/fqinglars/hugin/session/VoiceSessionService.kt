@@ -47,7 +47,7 @@ class VoiceSessionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> handleStart(intent)
-            ACTION_STOP -> stopSession()
+            ACTION_STOP, ACTION_ABORT -> stopSession()
             else -> stopSelf()
         }
         return START_NOT_STICKY
@@ -95,9 +95,7 @@ class VoiceSessionService : Service() {
                     mainHandler.post { if (capturing) failAndStop("Ошибка записи: " + e.message) }
                     return
                 }
-                VoiceSessionBus.update {
-                    it.copy(chunksCaptured = it.chunksCaptured + 1, bytesCaptured = it.bytesCaptured + chunk.size)
-                }
+                VoiceSessionBus.updateProgress(chunksDelta = 1, bytesDelta = chunk.size.toLong())
             }
 
             override fun onError(message: String) {
@@ -113,17 +111,7 @@ class VoiceSessionService : Service() {
         }
         capture = engine
         capturing = true
-        VoiceSessionBus.update {
-            VoiceSessionState(
-                running = true,
-                trigger = trigger,
-                inputDeviceName = deviceName,
-                chunksCaptured = 0,
-                bytesCaptured = 0,
-                error = null,
-                lastRecording = null,
-            )
-        }
+        VoiceSessionBus.start(trigger, deviceName)
         runCatching {
             notificationManager.notify(
                 NOTIFICATION_ID,
@@ -137,7 +125,7 @@ class VoiceSessionService : Service() {
         capture?.stop()
         capture = null
         val saved = finishRecording()
-        publishStopped(error = null, saved = saved)
+        VoiceSessionBus.finish(saved = saved, error = null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (saved != null) notifyRecordingSaved(saved)
         stopSelf()
@@ -148,7 +136,7 @@ class VoiceSessionService : Service() {
         capture?.stop()
         capture = null
         val saved = finishRecording()
-        publishStopped(error = message, saved = saved)
+        VoiceSessionBus.finish(saved = saved, error = message)
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (saved != null) notifyRecordingSaved(saved)
         stopSelf()
@@ -169,20 +157,6 @@ class VoiceSessionService : Service() {
         } else {
             handle.file.delete()
             null
-        }
-    }
-
-    private fun publishStopped(error: String?, saved: SavedRecording?) {
-        VoiceSessionBus.update { state ->
-            state.copy(
-                running = false,
-                trigger = null,
-                inputDeviceName = null,
-                chunksCaptured = 0,
-                bytesCaptured = 0,
-                error = error,
-                lastRecording = saved ?: state.lastRecording,
-            )
         }
     }
 
@@ -262,7 +236,7 @@ class VoiceSessionService : Service() {
         capture = null
         val saved = finishRecording()
         if (VoiceSessionBus.state.value.running || saved != null) {
-            publishStopped(error = null, saved = saved)
+            VoiceSessionBus.finish(saved = saved, error = null)
         }
         super.onDestroy()
     }
@@ -270,7 +244,9 @@ class VoiceSessionService : Service() {
     companion object {
         const val ACTION_START = "dev.fqinglars.hugin.action.START_VOICE_SESSION"
         const val ACTION_STOP = "dev.fqinglars.hugin.action.STOP_VOICE_SESSION"
+        const val ACTION_ABORT = "dev.fqinglars.hugin.action.ABORT_VOICE_SESSION"
         const val EXTRA_TRIGGER = "trigger"
+        const val EXTRA_LAUNCH_TRIGGER = "dev.fqinglars.hugin.extra.LAUNCH_TRIGGER"
         const val NOTIFICATION_ID = 1001
         const val RECORDING_NOTIFICATION_ID = 1002
         const val CHANNEL_ID = "hugin_voice_session"
@@ -283,5 +259,8 @@ class VoiceSessionService : Service() {
 
         fun stopIntent(context: Context): Intent =
             Intent(context, VoiceSessionService::class.java).setAction(ACTION_STOP)
+
+        fun abortIntent(context: Context): Intent =
+            Intent(context, VoiceSessionService::class.java).setAction(ACTION_ABORT)
     }
 }
