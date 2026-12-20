@@ -322,7 +322,9 @@ private fun SessionSection(
         if (state.running) {
             Text(text = "Сессия активна", style = MaterialTheme.typography.bodyLarge)
             Text(
-                text = "Вход: " + (state.inputDeviceName ?: "Авто") + " · чанков по 300 мс: " + state.chunksCaptured,
+                text = "Вход: " + (state.inputDeviceName ?: "Авто") +
+                    " · чанков по 300 мс: " + state.chunksCaptured +
+                    " · " + state.bytesCaptured + " Б",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -358,6 +360,13 @@ private fun SessionSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        state.lastRecording?.let { saved ->
+            Text(
+                text = "Последняя запись: " + saved.fileName + " · " + saved.durationLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
         state.error?.let { error ->
             Text(

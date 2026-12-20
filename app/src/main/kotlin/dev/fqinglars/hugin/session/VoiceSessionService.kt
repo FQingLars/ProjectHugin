@@ -19,14 +19,20 @@ import dev.fqinglars.hugin.audio.AndroidAudioCapture
 import dev.fqinglars.hugin.audio.AndroidAudioDeviceSource
 import dev.fqinglars.hugin.audio.AudioCapture
 import dev.fqinglars.hugin.audio.AudioInputChooser
+import dev.fqinglars.hugin.audio.RecordingHandle
+import dev.fqinglars.hugin.audio.RecordingStore
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.SharedPreferencesSettingsStorage
+import java.io.File
+import java.io.IOException
 
 class VoiceSessionService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var settings: HuginSettingsStore
     private lateinit var notificationManager: NotificationManager
+    private lateinit var recordingStore: RecordingStore
     private var capture: AndroidAudioCapture? = null
+    private var recording: RecordingHandle? = null
     private var capturing = false
 
     override fun onCreate() {
@@ -34,7 +40,8 @@ class VoiceSessionService : Service() {
         val prefs = getSharedPreferences(HuginSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
         settings = HuginSettingsStore(SharedPreferencesSettingsStorage(prefs))
         notificationManager = getSystemService(NotificationManager::class.java)
-        ensureChannel()
+        recordingStore = RecordingStore(File(filesDir, "recordings"))
+        ensureChannels()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -49,6 +56,7 @@ class VoiceSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun handleStart(intent: Intent) {
+        notificationManager.cancel(RECORDING_NOTIFICATION_ID)
         enterForeground("Подготовка…")
 
         val trigger = VoiceTrigger.fromName(intent.getStringExtra(EXTRA_TRIGGER))
@@ -69,10 +77,27 @@ class VoiceSessionService : Service() {
         val inputs = AndroidAudioDeviceSource(this).inputDevices()
         val choice = AudioInputChooser.choose(settings.preferredInputDeviceId(), inputs)
         val deviceName = choice.deviceId?.let { id -> inputs.firstOrNull { it.id == id }?.name } ?: "Авто"
+
+        val handle = try {
+            recordingStore.startRecording()
+        } catch (e: IOException) {
+            failAndStop("Не удалось создать файл записи: " + e.message)
+            return
+        }
+        recording = handle
+
         val engine = AndroidAudioCapture(this, choice.deviceId)
         val error = engine.start(object : AudioCapture.Listener {
             override fun onChunk(chunk: ByteArray) {
-                VoiceSessionBus.update { it.copy(chunksCaptured = it.chunksCaptured + 1) }
+                try {
+                    handle.writer.write(chunk)
+                } catch (e: IOException) {
+                    mainHandler.post { if (capturing) failAndStop("Ошибка записи: " + e.message) }
+                    return
+                }
+                VoiceSessionBus.update {
+                    it.copy(chunksCaptured = it.chunksCaptured + 1, bytesCaptured = it.bytesCaptured + chunk.size)
+                }
             }
 
             override fun onError(message: String) {
@@ -80,6 +105,9 @@ class VoiceSessionService : Service() {
             }
         })
         if (error != null) {
+            recording = null
+            runCatching { handle.writer.close() }
+            handle.file.delete()
             failAndStop(error)
             return
         }
@@ -91,11 +119,16 @@ class VoiceSessionService : Service() {
                 trigger = trigger,
                 inputDeviceName = deviceName,
                 chunksCaptured = 0,
+                bytesCaptured = 0,
                 error = null,
+                lastRecording = null,
             )
         }
         runCatching {
-            notificationManager.notify(NOTIFICATION_ID, buildNotification("Слушаю: " + deviceName))
+            notificationManager.notify(
+                NOTIFICATION_ID,
+                buildNotification("Триггер: " + trigger.displayName + " · вход: " + deviceName),
+            )
         }
     }
 
@@ -103,8 +136,10 @@ class VoiceSessionService : Service() {
         capturing = false
         capture?.stop()
         capture = null
-        VoiceSessionBus.reset()
+        val saved = finishRecording()
+        publishStopped(error = null, saved = saved)
         stopForeground(STOP_FOREGROUND_REMOVE)
+        if (saved != null) notifyRecordingSaved(saved)
         stopSelf()
     }
 
@@ -112,9 +147,55 @@ class VoiceSessionService : Service() {
         capturing = false
         capture?.stop()
         capture = null
-        VoiceSessionBus.reset(error = message)
+        val saved = finishRecording()
+        publishStopped(error = message, saved = saved)
         stopForeground(STOP_FOREGROUND_REMOVE)
+        if (saved != null) notifyRecordingSaved(saved)
         stopSelf()
+    }
+
+    private fun finishRecording(): SavedRecording? {
+        val handle = recording ?: return null
+        recording = null
+        val writer = handle.writer
+        runCatching { writer.close() }
+        return if (writer.dataBytes > 0) {
+            SavedRecording(
+                fileName = handle.file.name,
+                absolutePath = handle.file.absolutePath,
+                sizeBytes = writer.dataBytes,
+                durationMs = writer.durationMs,
+            )
+        } else {
+            handle.file.delete()
+            null
+        }
+    }
+
+    private fun publishStopped(error: String?, saved: SavedRecording?) {
+        VoiceSessionBus.update { state ->
+            state.copy(
+                running = false,
+                trigger = null,
+                inputDeviceName = null,
+                chunksCaptured = 0,
+                bytesCaptured = 0,
+                error = error,
+                lastRecording = saved ?: state.lastRecording,
+            )
+        }
+    }
+
+    private fun notifyRecordingSaved(saved: SavedRecording) {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val notification = Notification.Builder(this, RECORDINGS_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("Запись сохранена")
+            .setContentText(saved.fileName + " · " + saved.durationLabel)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent())
+            .build()
+        runCatching { notificationManager.notify(RECORDING_NOTIFICATION_ID, notification) }
     }
 
     private fun enterForeground(text: String) {
@@ -125,26 +206,38 @@ class VoiceSessionService : Service() {
         )
     }
 
-    private fun ensureChannel() {
-        if (notificationManager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(CHANNEL_ID, "Голосовая сессия", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Активная голосовая сессия Hugin"
-            setShowBadge(false)
+    private fun ensureChannels() {
+        if (notificationManager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(CHANNEL_ID, "Голосовая сессия", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Активная голосовая сессия Hugin"
+                setShowBadge(false)
+            }
+            notificationManager.createNotificationChannel(channel)
         }
-        notificationManager.createNotificationChannel(channel)
+        if (notificationManager.getNotificationChannel(RECORDINGS_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                RECORDINGS_CHANNEL_ID,
+                "Сохранённые записи",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Уведомления о сохранённых записях Hugin"
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
     }
+
+    private fun contentPendingIntent(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     private fun buildNotification(text: String): Notification {
         val stopPendingIntent = PendingIntent.getService(
             this,
             1,
             stopIntent(this),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val contentPendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val stopAction = Notification.Action.Builder(
@@ -158,7 +251,7 @@ class VoiceSessionService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(contentPendingIntent)
+            .setContentIntent(contentPendingIntent())
             .addAction(stopAction)
             .build()
     }
@@ -167,7 +260,10 @@ class VoiceSessionService : Service() {
         capturing = false
         capture?.stop()
         capture = null
-        if (VoiceSessionBus.state.value.running) VoiceSessionBus.reset()
+        val saved = finishRecording()
+        if (VoiceSessionBus.state.value.running || saved != null) {
+            publishStopped(error = null, saved = saved)
+        }
         super.onDestroy()
     }
 
@@ -176,7 +272,9 @@ class VoiceSessionService : Service() {
         const val ACTION_STOP = "dev.fqinglars.hugin.action.STOP_VOICE_SESSION"
         const val EXTRA_TRIGGER = "trigger"
         const val NOTIFICATION_ID = 1001
+        const val RECORDING_NOTIFICATION_ID = 1002
         const val CHANNEL_ID = "hugin_voice_session"
+        const val RECORDINGS_CHANNEL_ID = "hugin_recordings"
 
         fun startIntent(context: Context, trigger: VoiceTrigger): Intent =
             Intent(context, VoiceSessionService::class.java)
