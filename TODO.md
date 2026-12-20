@@ -1,0 +1,81 @@
+# TODO — Project Hugin / Munin
+
+Статус на 2026-12-20. Отметка `[x]` — реализовано и проверено тестами/сборкой; `[ ]` — не начато или не доведено до рабочего состояния.
+
+## Что уже работает
+
+- [x] Окружение: JDK 21, Android SDK (compileSdk 37.1, build-tools 37.0.0, platform-tools), Gradle wrapper 9.9.3.
+- [x] Gradle-проект: `:munin` (Kotlin/JVM, без Android-зависимостей) и `:app` (Android, встроенный Kotlin AGP 9, Compose).
+- [x] Munin core (44 JVM-теста):
+  - [x] доменные модели L1/L2/L3 (`PersonaProfile`, `MemoryItem`, `ConversationTurn`, `ContextConfig/Request/Block`);
+  - [x] порты (`PersonaStore`, `EpisodicStore`, `WorkingContextStore`, `VectorIndex`, `EmbeddingProvider`, `Clock`, `IdGenerator`, `MemoryRetriever`);
+  - [x] in-memory адаптеры всех портов;
+  - [x] `InMemoryWorkingContextStore` с TTL по неактивности и лимитом ходов;
+  - [x] `HashingEmbeddingProvider` (детерминированный, кириллица);
+  - [x] `HybridMemoryRetriever` (вектор + ключевые слова + importance/feedback);
+  - [x] `ContextAssembler` с бюджетом, приоритетами вытеснения, дедупликацией и `excludeMemoryIds`;
+  - [x] MCP-каталог инструментов `munin.remember`, `munin.recall`, `munin.update_profile`, `munin.forget` (JSON-схемы, валидация, `Success/Failure`).
+- [x] `:app` экран настроек (14 JVM-тестов, lint зелёный):
+  - [x] переключатели триггеров: кнопка в приложении, плитка Quick Settings, кнопка гарнитуры (роль ассистента) + переход в системные настройки ассистента;
+  - [x] защита «хотя бы один триггер включён»;
+  - [x] список подключённых устройств ввода и вывода звука через `AudioManager`, обновление по `AudioDeviceCallback`;
+  - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
+  - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
+
+> Важно: экран настроек пока только сохраняет выбор триггеров и аудиоустройств. Голосовой сессии, чтения/записи звука и применения выбора к аудиотракту ещё нет.
+
+## Что осталось
+
+### Фаза 2 — персистентность Munin
+- [ ] Решить: SQLDelight (JVM + Android драйверы) или общие SQL-константы + адаптеры `sqlite-jdbc` (JVM) / `AndroidSqlite`.
+- [ ] SQLite-схема для L1/L2 и миграции.
+- [ ] Реализации `PersonaStore`, `EpisodicStore`, `WorkingContextStore` поверх SQLite (с адаптером для Android в `:app`).
+- [ ] JSON-сериализация/десериализация профиля персоны и метаданных.
+- [ ] `VectorIndex`: решить — брутфорс-косинус по сохранённым векторам или `sqlite-vec`; адаптер под общий порт.
+- [ ] Тесты персистентности: перезапуск с тем же файлом БД, миграции, TTL, удаление.
+
+### Фаза 3 — внешний MCP-сервер arXiv (Python/FastMCP)
+- [ ] Создать `mcp/arxiv/` с `pyproject.toml` и pytest (проверить совместимость FastMCP с Python 3.14; при необходимости закрепить 3.12/3.13 через `uv`).
+- [ ] `arxiv.fetch_and_rank`: фильтры по категориям/темам/авторам/исключениям, исключение уже виденных id, ранжирование, возврат топ-абстрактов.
+- [ ] `arxiv.download_pdf`: сохранение PDF в читаемую папку.
+- [ ] Проверка доступности arXiv API и MCP-эндпоинта из Беларуси; документация запуска.
+
+### Фаза 4 — Hugin: интерфейсы и агентный цикл без Android
+- [ ] Пакет `agent`/`core` в `:app` (чистый Kotlin, без Android API):
+  - [ ] `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry`, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator` (цикл LLM ↔ tool calls с лимитом итераций и отменой);
+  - [ ] `LlmRouter`: несколько OpenAI-совместимых провайдеров, SSE-стриминг, fallback, таймауты;
+  - [ ] `McpClient`: JSON-RPC 2.0, `initialize`, `tools/list`, `tools/call`, Streamable HTTP/SSE, переподключение, неймспейсы инструментов;
+  - [ ] мост `MemoryToolCatalog` в `ToolRegistry`;
+  - [ ] unit-тесты полного текстового цикла на фейках: фраза → `ContextAssembler` → mock SSE LLM → tool call → ответ по предложениям.
+- [ ] `AgentOrchestrator` пишет ходы в `WorkingContextStore` и сохраняет итоги в Munin по политике.
+
+### Фаза 5 — Android-интеграция Hugin
+- [ ] Реальная кнопка запуска голосовой сессии на главном экране (сейчас только настройки) и обработка `EXTRA_START_VOICE_SESSION` из плитки.
+- [ ] `VoiceInteractionService` / `VoiceInteractionSessionService` для роли ассистента и кнопки гарнитуры (проверить на устройстве/эмуляторе).
+- [ ] Foreground service сессии с типами `microphone`/`mediaPlayback`, состояния `IDLE → LISTENING → THINKING → SPEAKING → FOLLOW_UP`, abort.
+- [ ] `AudioRecord` + `AudioTrack`: применение выбранных устройств ввода/вывода из настроек (SCO/HFP для гарнитуры, A2DP/LDAC для вывода, «Авто» — системный выбор).
+- [ ] Compose-оверлей сессии: partial-транскрипт, активные tool-call'ы, кнопка abort.
+- [ ] Дашборд: логи сессии, список MCP-серверов, просмотр памяти Munin.
+- [ ] Настройки LLM-провайдеров (endpoint, модель, ключ в EncryptedSharedPreferences), проверка конфигурации при старте.
+- [ ] Локальные Android-инструменты: AccessibilityService (UI-дерево/тапы/скролл/ввод), NotificationListenerService, Intents/MediaSession/AudioManager.
+- [ ] Разрешения и онбординг: микрофон, уведомления, роль ассистента, доступность, `POST_NOTIFICATIONS`.
+
+### Фаза 6 — нативные движки и устройство
+- [ ] T-One STT через ONNX Runtime/JNI за `SttEngine`, VAD/endpointing, чанки 300 мс.
+- [ ] Supertonic TTS за `TtsEngine`, синтез по предложениям, стриминг в `AudioTrack`.
+- [ ] Локальная модель эмбеддингов для `EmbeddingProvider` (выбрать модель по размеру/качеству, ONNX Runtime).
+- [ ] Замеры задержек (STT partial, первый токен LLM, первый звук TTS) и профилирование на целевом устройстве Nothing OS.
+- [ ] Проверка сценариев с подключённой Bluetooth-гарнитурой и без неё.
+
+### Фаза 7 — CI и сопровождение
+- [ ] GitHub Actions: `JAVA_HOME 21`, Android SDK, кэш Gradle, `./gradlew :munin:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`, `uv run pytest mcp/arxiv`.
+- [ ] Защита `main`, шаблон PR, обязательные проверки.
+- [ ] Обновлять `AGENTS.md` и этот `TODO.md` по мере закрытия фаз.
+
+## Быстрая проверка текущего состояния
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+export ANDROID_HOME="$HOME/Android/Sdk" ANDROID_SDK_ROOT="$HOME/Android/Sdk"
+./gradlew :munin:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
