@@ -23,6 +23,7 @@
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
 - [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (68 JVM-тестов в `:app`).
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
+- [x] Нативные движки T-One STT и Supertonic TTS (ONNX Runtime, Kotlin), проверены инструментальными тестами на Nothing Phone 4a.
 - [x] `VoiceInteractionService` + состояния сессии (`LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort) в `:app`.
 - [x] Агентное ядро Hugin в `:app` (чистый Kotlin): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry` + мост Munin, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator`, `MuninAgentMemory` (62 JVM-теста в `:app`).
 - [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
@@ -73,12 +74,15 @@
 - [ ] Локальные Android-инструменты: AccessibilityService (UI-дерево/тапы/скролл/ввод), NotificationListenerService, Intents/MediaSession/AudioManager.
 - [ ] Разрешения и онбординг: микрофон, уведомления, роль ассистента, доступность, `POST_NOTIFICATIONS`.
 
-### Фаза 6 — нативные движки и устройство
-- [ ] T-One STT через ONNX Runtime/JNI за `SttEngine`, VAD/endpointing, чанки 300 мс.
-- [ ] Supertonic TTS за `TtsEngine`, синтез по предложениям, стриминг в `AudioTrack`.
-- [ ] Локальная модель эмбеддингов для `EmbeddingProvider` (выбрать модель по размеру/качеству, ONNX Runtime).
-- [ ] Замеры задержек (STT partial, первый токен LLM, первый звук TTS) и профилирование на целевом устройстве Nothing OS.
-- [ ] Проверка сценариев с подключённой Bluetooth-гарнитурой и без неё.
+### Фаза 6 — нативные движки и устройство (частично готово)
+- [x] T-One STT через ONNX Runtime за `SttEngine` (`TOneSttEngine`, `Pcm16To8kDownsampler`, greedy CTC, `TOneLogprobSplitter`, чанки 300 мс / 8 кГц, float16-state). На Nothing Phone 4a: 2.93 с русской речи распознаны за 544 мс; инструментальный тест с ассетом `tone_sample_ru.wav`.
+- [x] Supertonic TTS за `TtsEngine` (`SupertonicTtsEngine`, нормализатор/чанкование текста, 4 ONNX-модели, стиль M1, 44.1 кГц PCM16). На телефоне: 2.77 с речи синтезированы за 1556 мс, RMS 1450.
+- [x] Модели не коммитятся в git: загружаются через `scripts/push_models.sh` в `filesDir/models/...` (T-One 138 МБ, Supertonic 380 МБ); `ModelLocator` ищет их во внешнем/внутреннем хранилище.
+- [x] `LatencyTracker` (чистый Kotlin) + замеры времени STT/TTS в инструментальных тестах; разблокировка `TtsConfig.sampleRate`/44.1 кГц для `AudioTrack`.
+- [ ] Локальная модель эмбеддингов для `EmbeddingProvider` (выбрать модель по размеру/качеству, ONNX Runtime + токенизатор).
+- [ ] КенЛМ/beam-search декодер T-One (сейчас greedy CTC; `kenlm.bin` не подключён) и VAD/endpointing в сервисе.
+- [ ] Интеграция `TOneSttEngine` и `SupertonicTtsEngine` в `VoiceSessionService`/`AgentOrchestrator` (полный голосовой цикл) и профилирование задержек (STT partial, первый токен LLM, первый звук TTS) на Nothing OS.
+- [ ] Проверка полного цикла с подключённой Bluetooth-гарнитурой и без неё (захват SCO и вывод A2DP проверены отдельно).
 
 ### Фаза 7 — CI и сопровождение
 - [ ] GitHub Actions: `JAVA_HOME 21`, Android SDK, кэш Gradle, `./gradlew :munin:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug

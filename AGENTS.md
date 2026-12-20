@@ -2,7 +2,7 @@
 
 Project Hugin — a voice-first Android agent harness (Hugin) with an embedded, Android-independent memory engine (Munin) and remote MCP servers.
 
-Status: early implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin 2.2.10) has `:app` (Android, compileSdk 37.1, minSdk 34, built-in Kotlin, Compose; settings screen, Quick Settings tile, voice session service with WAV capture and AudioTrack output, voice interaction service for headset assistant trigger, session phase state machine, pure-Kotlin agent core in `agent/`) and `:munin` (pure Kotlin/JVM; models, ports, in-memory and SQLite adapters behind `SqlDatabase`, hybrid retriever, ContextAssembler, MCP tool catalog with JUnit 5 tests). No CI yet.
+Status: early implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin 2.2.10) has `:app` (Android, compileSdk 37.1, minSdk 34, built-in Kotlin, Compose; settings screen, Quick Settings tile, voice session service with WAV capture and AudioTrack output, voice interaction service for headset assistant trigger, session phase state machine, pure-Kotlin agent core in `agent/`, ONNX Runtime T-One STT and Supertonic TTS engines in `stt/` and `tts/`) and `:munin` (pure Kotlin/JVM; models, ports, in-memory and SQLite adapters behind `SqlDatabase`, hybrid retriever, ContextAssembler, MCP tool catalog with JUnit 5 tests). No CI yet.
 
 ## Architecture
 
@@ -28,6 +28,7 @@ Status: early implementation. The Gradle build (wrapper 9.9.3, AGP 9.5.3, Kotlin
 - Hugin debug APK: `./gradlew :app:assembleDebug`
 - Everything: `./gradlew build`
 - arXiv MCP tests: `uv run --directory mcp/arxiv pytest`
+- Native engine models (not in git, ~520 MB): `scripts/push_models.sh` pushes T-One/Supertonic into the debug app's `filesDir/models/`; instrumented tests skip when models are absent.
 
 Run Gradle with `JAVA_HOME=/usr/lib/jvm/java-21-openjdk`.
 
