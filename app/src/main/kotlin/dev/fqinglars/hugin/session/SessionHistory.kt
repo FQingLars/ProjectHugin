@@ -10,6 +10,12 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 @Serializable
+data class SessionTurn(
+    val transcript: String,
+    val assistantText: String? = null,
+)
+
+@Serializable
 data class SessionHistoryEntry(
     val id: String,
     val startedAtMs: Long,
@@ -17,13 +23,24 @@ data class SessionHistoryEntry(
     val trigger: String? = null,
     val transcript: String? = null,
     val assistantText: String? = null,
+    val turns: List<SessionTurn> = emptyList(),
     val error: String? = null,
-    val recordingFileName: String? = null,
-    val recordingDurationMs: Long = 0,
     val inputDeviceName: String? = null,
 ) {
     val hasContent: Boolean
-        get() = !transcript.isNullOrBlank() || !assistantText.isNullOrBlank() || !error.isNullOrBlank() || recordingFileName != null
+        get() = turns.isNotEmpty() ||
+            !transcript.isNullOrBlank() ||
+            !assistantText.isNullOrBlank() ||
+            !error.isNullOrBlank()
+
+    fun allTurns(): List<SessionTurn> =
+        if (turns.isNotEmpty()) {
+            turns
+        } else if (!transcript.isNullOrBlank() || !assistantText.isNullOrBlank()) {
+            listOf(SessionTurn(transcript.orEmpty(), assistantText))
+        } else {
+            emptyList()
+        }
 }
 
 class SessionHistoryStore(
@@ -40,7 +57,7 @@ class SessionHistoryStore(
         val raw = runCatching { file.readText() }.getOrNull() ?: return emptyList()
         if (raw.isBlank()) return emptyList()
         return try {
-            json.decodeFromString<List<SessionHistoryEntry>>(raw)
+            json.decodeFromString<List<SessionHistoryEntry>>(raw).filter { it.hasContent }
         } catch (_: Exception) {
             emptyList()
         }

@@ -69,43 +69,40 @@ class VoiceSessionStateMachineTest {
 
         assertTrue(VoiceSessionTransitions.canTransition(VoiceSessionPhase.THINKING, VoiceSessionPhase.SPEAKING))
         assertTrue(VoiceSessionTransitions.canTransition(VoiceSessionPhase.SPEAKING, VoiceSessionPhase.FOLLOW_UP))
+        assertTrue(VoiceSessionTransitions.canTransition(VoiceSessionPhase.SPEAKING, VoiceSessionPhase.LISTENING))
         assertTrue(VoiceSessionTransitions.canTransition(VoiceSessionPhase.FOLLOW_UP, VoiceSessionPhase.LISTENING))
         assertTrue(VoiceSessionTransitions.canTransition(VoiceSessionPhase.SPEAKING, VoiceSessionPhase.IDLE))
         assertFalse(VoiceSessionTransitions.canTransition(VoiceSessionPhase.IDLE, VoiceSessionPhase.SPEAKING))
     }
 
     @Test
-    fun `finish saves recording and preserves it across errors and aborts`() {
+    fun `finish resets session and preserves errors across a new session`() {
         machine.start(VoiceTrigger.IN_APP_BUTTON, "Авто")
         machine.updateProgress(4, 38400)
-        val saved = SavedRecording("hugin-test.wav", "/tmp/hugin-test.wav", 38400, 1200)
 
-        val finished = machine.finish(saved = saved, error = null)
+        val finished = machine.finish(error = null)
         assertEquals(VoiceSessionPhase.IDLE, finished.phase)
         assertFalse(finished.running)
         assertNull(finished.trigger)
         assertNull(finished.inputDeviceName)
         assertEquals(0, finished.chunksCaptured)
         assertEquals(0, finished.bytesCaptured)
-        assertEquals(saved, finished.lastRecording)
         assertNull(finished.error)
 
         machine.start(VoiceTrigger.QUICK_SETTINGS_TILE, "A9pro-ANC")
-        val failed = machine.finish(saved = null, error = "Ошибка записи")
+        val failed = machine.finish(error = "Ошибка записи")
         assertEquals(VoiceSessionPhase.IDLE, failed.phase)
         assertEquals("Ошибка записи", failed.error)
-        assertEquals(saved, failed.lastRecording)
 
         machine.start(VoiceTrigger.HEADSET_BUTTON, "Авто")
         val aborted = machine.abort()
         assertEquals(VoiceSessionPhase.IDLE, aborted.phase)
         assertNull(aborted.error)
-        assertEquals(saved, aborted.lastRecording)
         assertFalse(aborted.running)
     }
 
     @Test
-    fun `transcript and assistant text update during a session and clear on finish`() {
+    fun `transcript and assistant text update during a session and clear per turn`() {
         assertNull(machine.updatePartialTranscript("привет").partialTranscript)
 
         machine.start(VoiceTrigger.IN_APP_BUTTON, "Авто")
@@ -120,10 +117,16 @@ class VoiceSessionStateMachineTest {
         assertEquals("Ответ", machine.updateAssistantText("Ответ").assistantText)
         assertNull(machine.updateAssistantText("").assistantText)
 
+        val cleared = machine.clearTurn()
+        assertNull(cleared.partialTranscript)
+        assertNull(cleared.transcript)
+        assertNull(cleared.assistantText)
+        assertEquals(VoiceSessionPhase.THINKING, cleared.phase)
+
+        machine.transitionTo(VoiceSessionPhase.LISTENING)
         val finished = machine.finish()
         assertEquals(VoiceSessionPhase.IDLE, finished.phase)
-        assertEquals("привет мир", finished.transcript)
-        assertNull(finished.partialTranscript)
+        assertNull(finished.transcript)
         assertNull(finished.assistantText)
 
         val next = machine.start(VoiceTrigger.IN_APP_BUTTON, "Авто")

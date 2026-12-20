@@ -3,29 +3,6 @@ package dev.fqinglars.hugin.session
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.Locale
-
-data class SavedRecording(
-    val fileName: String,
-    val absolutePath: String,
-    val sizeBytes: Long,
-    val durationMs: Long,
-) {
-    val durationLabel: String
-        get() = formatDuration(durationMs)
-}
-
-fun formatDuration(durationMs: Long): String {
-    val safe = durationMs.coerceAtLeast(0)
-    val totalSeconds = safe / 1000
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return if (minutes > 0) {
-        String.format(Locale.US, "%d:%02d", minutes, seconds)
-    } else {
-        String.format(Locale.US, "%.1f с", safe / 1000.0)
-    }
-}
 
 enum class VoiceSessionPhase(val label: String) {
     IDLE("Ожидание"),
@@ -60,7 +37,6 @@ data class VoiceSessionState(
     val chunksCaptured: Long = 0,
     val bytesCaptured: Long = 0,
     val error: String? = null,
-    val lastRecording: SavedRecording? = null,
     val partialTranscript: String? = null,
     val transcript: String? = null,
     val assistantText: String? = null,
@@ -82,7 +58,6 @@ class VoiceSessionStateMachine {
             phase = VoiceSessionPhase.LISTENING,
             trigger = trigger,
             inputDeviceName = inputDeviceName,
-            lastRecording = current.lastRecording,
         )
         mutableState.value = updated
         updated
@@ -118,7 +93,7 @@ class VoiceSessionStateMachine {
         updated
     }
 
-    fun finish(saved: SavedRecording? = null, error: String? = null): VoiceSessionState = synchronized(lock) {
+    fun finish(error: String? = null): VoiceSessionState = synchronized(lock) {
         val current = mutableState.value
         val updated = current.copy(
             phase = VoiceSessionPhase.IDLE,
@@ -127,7 +102,19 @@ class VoiceSessionStateMachine {
             chunksCaptured = 0,
             bytesCaptured = 0,
             error = error,
-            lastRecording = saved ?: current.lastRecording,
+            partialTranscript = null,
+        )
+        mutableState.value = updated
+        updated
+    }
+
+    fun clearTurn(): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        if (current.phase == VoiceSessionPhase.IDLE) return current
+        val updated = current.copy(
+            partialTranscript = null,
+            transcript = null,
+            assistantText = null,
         )
         mutableState.value = updated
         updated
@@ -155,9 +142,9 @@ class VoiceSessionStateMachine {
         updated
     }
 
-    fun abort(): VoiceSessionState = finish(saved = null, error = null)
+    fun abort(): VoiceSessionState = finish(error = null)
 
-    fun reset(error: String? = null): VoiceSessionState = finish(saved = null, error = error)
+    fun reset(error: String? = null): VoiceSessionState = finish(error = error)
 }
 
 object VoiceSessionBus {
@@ -171,8 +158,11 @@ object VoiceSessionBus {
     fun updateProgress(chunksDelta: Long = 1, bytesDelta: Long = 0): VoiceSessionState =
         machine.updateProgress(chunksDelta, bytesDelta)
 
-    fun finish(saved: SavedRecording? = null, error: String? = null): VoiceSessionState =
-        machine.finish(saved, error)
+    fun finish(error: String? = null): VoiceSessionState = machine.finish(error)
+
+    fun reset(error: String? = null): VoiceSessionState = machine.reset(error)
+
+    fun clearTurn(): VoiceSessionState = machine.clearTurn()
 
     fun abort(): VoiceSessionState = machine.abort()
 
@@ -181,6 +171,4 @@ object VoiceSessionBus {
     fun updateTranscript(text: String): VoiceSessionState = machine.updateTranscript(text)
 
     fun updateAssistantText(text: String): VoiceSessionState = machine.updateAssistantText(text)
-
-    fun reset(error: String? = null): VoiceSessionState = machine.reset(error)
 }

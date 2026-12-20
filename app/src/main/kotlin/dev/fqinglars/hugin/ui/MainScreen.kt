@@ -30,7 +30,6 @@ import dev.fqinglars.hugin.session.SessionHistoryEntry
 import dev.fqinglars.hugin.session.VoiceSessionPhase
 import dev.fqinglars.hugin.session.VoiceSessionState
 import dev.fqinglars.hugin.session.VoiceTrigger
-import dev.fqinglars.hugin.session.formatDuration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -168,11 +167,7 @@ private fun SessionCard(
             )
             if (state.phase == VoiceSessionPhase.LISTENING) {
                 Text(
-                    text = if (pipelineEnabled) {
-                        "Говорите — запись остановится автоматически после паузы."
-                    } else {
-                        "Запись идёт. Нажмите «Остановить», чтобы сохранить WAV."
-                    },
+                    text = "Говорите — после ответа сессия снова начнёт слушать. Остановить можно кнопкой или паузой 10 секунд.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -218,13 +213,13 @@ private fun SessionCard(
             }
         } else {
             Text(
-                text = "Голос: локальный T-One STT → LLM → инструменты MCP → локальный Supertonic TTS.",
+                text = "Голос: локальный T-One STT → LLM → инструменты MCP → локальный Supertonic TTS. Сессия продолжается после каждого ответа.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(
                 onClick = onStart,
-                enabled = inAppEnabled,
+                enabled = inAppEnabled && pipelineEnabled,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             ) {
@@ -235,6 +230,19 @@ private fun SessionCard(
                     text = "Кнопка запуска отключена в настройках → «Триггеры».",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (!pipelineEnabled) {
+                Text(
+                    text = "Выберите провайдера и модель LLM в настройках — без этого голосовой цикл недоступен.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.error?.takeIf { it.isNotBlank() }?.let { error ->
+                Text(
+                    text = "Ошибка: " + error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
                 )
             }
         }
@@ -280,32 +288,27 @@ private fun HistoryCard(entry: SessionHistoryEntry, onDelete: () -> Unit) {
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
-        entry.transcript?.takeIf { it.isNotBlank() }?.let { transcript ->
-            Text(
-                text = "Вы: " + transcript,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        entry.assistantText?.takeIf { it.isNotBlank() }?.let { answer ->
-            Text(
-                text = "Hugin: " + answer,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+        entry.allTurns().forEach { turn ->
+            if (turn.transcript.isNotBlank()) {
+                Text(
+                    text = "Вы: " + turn.transcript,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            turn.assistantText?.takeIf { it.isNotBlank() }?.let { answer ->
+                Text(
+                    text = "Hugin: " + answer,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
         }
         entry.error?.takeIf { it.isNotBlank() }?.let { error ->
             Text(
                 text = "Ошибка: " + error,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary,
-            )
-        }
-        entry.recordingFileName?.let { file ->
-            Text(
-                text = "Запись: " + file + " · " + formatDuration(entry.recordingDurationMs),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import dev.fqinglars.hugin.audio.AndroidAudioDeviceSource
+import dev.fqinglars.hugin.audio.LegacyRecordingCleanup
 import dev.fqinglars.hugin.session.SessionHistory
 import dev.fqinglars.hugin.session.VoiceSessionService
 import dev.fqinglars.hugin.session.VoiceTrigger
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
         val settings = HuginSettingsStore(SharedPreferencesSettingsStorage(prefs))
         val audioSource = AndroidAudioDeviceSource(applicationContext)
         SessionHistory.initialize(applicationContext)
+        LegacyRecordingCleanup.cleanup(applicationContext)
         setContent {
             HuginTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {

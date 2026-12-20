@@ -21,7 +21,7 @@
   - [x] список подключённых устройств ввода и вывода звука через `AudioManager`, обновление по `AudioDeviceCallback`;
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
-- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (114 JVM-тестов в `:app`).
+- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, многоцикловый голосовой pipeline и текстовая история сессий без сохранения WAV (111 JVM-тестов в `:app`).
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
 - [x] Нативные движки T-One STT и Supertonic TTS (ONNX Runtime, Kotlin), проверены инструментальными тестами на Nothing Phone 4a.
 - [x] `VoiceInteractionService` + состояния сессии (`LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort) в `:app`.
@@ -60,15 +60,15 @@
 - [x] Кнопка запуска/остановки голосовой сессии на главном экране и обработка `EXTRA_START_VOICE_SESSION` из плитки (через запрос разрешений).
 - [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с кнопкой «Остановить», проверка включённости триггера (`TriggerGate`), состояние сессии через `VoiceSessionBus`.
 - [x] `AndroidAudioCapture`: `AudioRecord` 16 кГц моно PCM, чанки 300 мс (`AudioChunkAccumulator`), выбор входа из настроек (`AudioInputChooser`), `setPreferredDevice`, SCO-маршрутизация для Bluetooth-гарнитуры, восстановление режима аудио при остановке.
-- [x] Сохранение захваченной записи в WAV (`filesDir/recordings/hugin-*.wav`), финализация при остановке/ошибке, уведомление «Запись сохранена» с длительностью и отображение последней записи в UI.
+- [x] WAV больше не сохраняется на диск: аудио используется только для STT в памяти; при запуске приложения старые файлы `filesDir/recordings` удаляются (`LegacyRecordingCleanup`), история сессий хранится только текстом.
 - [ ] Проверка сервиса и захвата на реальном устройстве/эмуляторе: разрешения, foreground-уведомление, Bluetooth SCO, поведение при отключении устройства.
 - [ ] Автоматическая остановка/перезапуск захвата при отключении выбранного устройства во время сессии.
 - [x] `VoiceInteractionService` / `VoiceInteractionSessionService` / `VoiceInteractionSession` для роли ассистента и кнопки гарнитуры: `onShow` проверяет триггер `HEADSET_BUTTON` и запускает `VoiceSessionService` (fallback — `MainActivity` для запроса разрешения); `HuginRecognitionService` — заглушка, обязательная для метаданных. Проверено на Nothing Phone 4a: при активной роли ассистента `KEYCODE_ASSIST` запускает сессию (`Слушаю`, запись WAV), после остановки роль возвращена Firefox.
 - [x] Состояния сессии `LISTENING/THINKING/SPEAKING/FOLLOW_UP` (`VoiceSessionPhase`, `VoiceSessionStateMachine`, валидатор переходов, `VoiceSessionBus`), `ACTION_ABORT` и поля `partialTranscript`/`transcript`/`assistantText`; UI показывает фазу, транскрипт и ответ.
-- [x] `VoiceSessionService`: подключены `TOneSttEngine`, `EndpointDetector` (RMS VAD/endpointing), `HuginRuntime` (SQLite Munin), `LlmRouter`, `McpClient` (Streamable HTTP, все включённые MCP-плагины), `SupertonicTtsEngine` и `AgentOrchestrator`; фазы `LISTENING → THINKING → SPEAKING → IDLE`, отмена `ACTION_STOP`/`ACTION_ABORT` во время ответа, глушение AudioTrack, запись истории сессии при завершении.
+- [x] `VoiceSessionService`: подключены `TOneSttEngine`, `EndpointDetector` (RMS VAD/endpointing), `HuginRuntime` (SQLite Munin), `LlmRouter`, `McpClient` (Streamable HTTP, все включённые MCP-плагины), `SupertonicTtsEngine` и `AgentOrchestrator`; многоцикловая сессия (`LISTENING → THINKING → SPEAKING → FOLLOW_UP → LISTENING`), завершение по кнопке или 10 с тишины, отмена `ACTION_STOP`/`ACTION_ABORT` во время ответа, глушение AudioTrack, накопление текстовых ходов в истории.
 - [ ] Расширить foreground service: тип `mediaPlayback` во время озвучки и ручная проверка сквозного цикла на устройстве.
 - [x] `AudioTrack` (`AndroidAudioOutput`) и применение выбранного устройства вывода (`setPreferredDevice`, «Авто» — системный выбор); кнопка «Проверить вывод звука» проигрывает тон 440 Гц. Проверено на Nothing Phone 4a с A9pro-ANC (A2DP, 32 000 кадров доставлено, маршрут `AUDIO_DEVICE_OUT_BLUETOOTH_A2DP`).
-- [x] Главный экран `MainScreen`: активная сессия (фаза, partial-транскрипт, фраза и ответ, кнопка остановки) и история сессий (`SessionHistoryStore` в `filesDir/session_history.json`, удаление/очистка).
+- [x] Главный экран `MainScreen`: активная сессия (фаза, partial-транскрипт, фраза и ответ, кнопка остановки) и текстовая история сессий по ходам (`SessionHistoryStore` в `filesDir/session_history.json`, удаление/очистка).
 - [ ] Compose-оверлей сессии: активные tool-call'ы и abort во время ответа.
 - [ ] Отфильтровать/замапить служебные и дублирующиеся аудиоустройства в списке выбора (на Android 17 встречаются лишние записи «A069 / Аудиоустройство» и дубли встроенных устройств).
 - [ ] Дашборд: логи сессии, список MCP-серверов, просмотр памяти Munin.
