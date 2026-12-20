@@ -105,6 +105,33 @@ class VoiceSessionStateMachineTest {
     }
 
     @Test
+    fun `transcript and assistant text update during a session and clear on finish`() {
+        assertNull(machine.updatePartialTranscript("привет").partialTranscript)
+
+        machine.start(VoiceTrigger.IN_APP_BUTTON, "Авто")
+        assertEquals("прив", machine.updatePartialTranscript("прив").partialTranscript)
+        assertNull(machine.updatePartialTranscript("  ").partialTranscript)
+
+        val withFinal = machine.updateTranscript("привет мир")
+        assertEquals("привет мир", withFinal.transcript)
+        assertNull(withFinal.partialTranscript)
+
+        machine.transitionTo(VoiceSessionPhase.THINKING)
+        assertEquals("Ответ", machine.updateAssistantText("Ответ").assistantText)
+        assertNull(machine.updateAssistantText("").assistantText)
+
+        val finished = machine.finish()
+        assertEquals(VoiceSessionPhase.IDLE, finished.phase)
+        assertEquals("привет мир", finished.transcript)
+        assertNull(finished.partialTranscript)
+        assertNull(finished.assistantText)
+
+        val next = machine.start(VoiceTrigger.IN_APP_BUTTON, "Авто")
+        assertNull(next.transcript)
+        assertNull(next.assistantText)
+    }
+
+    @Test
     fun `phase labels are human readable`() {
         assertEquals("Ожидание", VoiceSessionPhase.IDLE.label)
         assertEquals("Слушаю", VoiceSessionPhase.LISTENING.label)

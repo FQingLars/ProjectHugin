@@ -61,6 +61,9 @@ data class VoiceSessionState(
     val bytesCaptured: Long = 0,
     val error: String? = null,
     val lastRecording: SavedRecording? = null,
+    val partialTranscript: String? = null,
+    val transcript: String? = null,
+    val assistantText: String? = null,
 ) {
     val running: Boolean
         get() = phase != VoiceSessionPhase.IDLE
@@ -130,6 +133,28 @@ class VoiceSessionStateMachine {
         updated
     }
 
+    fun updatePartialTranscript(text: String?): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        if (current.phase == VoiceSessionPhase.IDLE) return current
+        val updated = current.copy(partialTranscript = text?.takeIf { it.isNotBlank() })
+        mutableState.value = updated
+        updated
+    }
+
+    fun updateTranscript(text: String): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        val updated = current.copy(transcript = text, partialTranscript = null)
+        mutableState.value = updated
+        updated
+    }
+
+    fun updateAssistantText(text: String): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        val updated = current.copy(assistantText = text.takeIf { it.isNotBlank() })
+        mutableState.value = updated
+        updated
+    }
+
     fun abort(): VoiceSessionState = finish(saved = null, error = null)
 
     fun reset(error: String? = null): VoiceSessionState = finish(saved = null, error = error)
@@ -150,6 +175,12 @@ object VoiceSessionBus {
         machine.finish(saved, error)
 
     fun abort(): VoiceSessionState = machine.abort()
+
+    fun updatePartialTranscript(text: String?): VoiceSessionState = machine.updatePartialTranscript(text)
+
+    fun updateTranscript(text: String): VoiceSessionState = machine.updateTranscript(text)
+
+    fun updateAssistantText(text: String): VoiceSessionState = machine.updateAssistantText(text)
 
     fun reset(error: String? = null): VoiceSessionState = machine.reset(error)
 }

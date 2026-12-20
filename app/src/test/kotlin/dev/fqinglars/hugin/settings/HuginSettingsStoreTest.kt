@@ -10,6 +10,7 @@ class HuginSettingsStoreTest {
     private class InMemorySettingsStorage : SettingsStorage {
         private val strings = mutableMapOf<String, Set<String>>()
         private val ints = mutableMapOf<String, Int>()
+        private val values = mutableMapOf<String, String>()
 
         override fun getStringSet(key: String): Set<String>? = strings[key]
 
@@ -21,6 +22,12 @@ class HuginSettingsStoreTest {
 
         override fun putInt(key: String, value: Int?) {
             if (value == null) ints.remove(key) else ints[key] = value
+        }
+
+        override fun getString(key: String): String? = values[key]
+
+        override fun putString(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
         }
     }
 
@@ -96,5 +103,37 @@ class HuginSettingsStoreTest {
         assertEquals(setOf(TriggerType.QUICK_SETTINGS_TILE), store.triggerSettings().enabled)
 
         assertThrows(IllegalArgumentException::class.java) { TriggerSettings(emptySet()) }
+    }
+
+    @Test
+    fun `llm settings are null until base url and model are both present`() {
+        assertNull(store.llmSettings())
+        store.saveLlmSettings(LlmSettings(baseUrl = "http://127.0.0.1:8080/v1", model = ""))
+        assertNull(store.llmSettings())
+
+        store.saveLlmSettings(LlmSettings(baseUrl = " http://127.0.0.1:8080/v1 ", model = " qwen ", apiKey = " secret "))
+        val reloaded = HuginSettingsStore(storage).llmSettings()
+        assertEquals(LlmSettings("http://127.0.0.1:8080/v1", "qwen", "secret"), reloaded)
+
+        reloaded?.let { store.saveLlmSettings(LlmSettings(it.baseUrl, it.model, apiKey = "")) }
+        assertEquals("", store.llmSettings()?.apiKey)
+
+        store.saveLlmSettings(null)
+        assertNull(store.llmSettings())
+    }
+
+    @Test
+    fun `mcp server settings default namespace and can be cleared`() {
+        assertNull(store.mcpServerSettings())
+        store.saveMcpServerSettings(McpServerSettings(namespace = "", url = " http://127.0.0.1:8765/mcp ", authToken = "t"))
+        val reloaded = HuginSettingsStore(storage).mcpServerSettings()
+        assertEquals(McpServerSettings("arxiv", "http://127.0.0.1:8765/mcp", "t"), reloaded)
+
+        store.saveMcpServerSettings(McpServerSettings("papers", "http://127.0.0.1:8765/mcp"))
+        assertEquals("papers", store.mcpServerSettings()?.namespace)
+        assertEquals("", store.mcpServerSettings()?.authToken)
+
+        store.saveMcpServerSettings(null)
+        assertNull(store.mcpServerSettings())
     }
 }

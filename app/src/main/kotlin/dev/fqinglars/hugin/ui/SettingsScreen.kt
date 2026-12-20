@@ -16,9 +16,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -40,6 +42,8 @@ import dev.fqinglars.hugin.session.VoiceSessionBus
 import dev.fqinglars.hugin.session.VoiceSessionState
 import dev.fqinglars.hugin.session.VoiceTrigger
 import dev.fqinglars.hugin.settings.HuginSettingsStore
+import dev.fqinglars.hugin.settings.LlmSettings
+import dev.fqinglars.hugin.settings.McpServerSettings
 import dev.fqinglars.hugin.settings.TriggerType
 
 @Composable
@@ -57,6 +61,16 @@ fun SettingsScreen(
     var preferredOutput by remember { mutableStateOf(settings.preferredOutputDeviceId()) }
     var inputDevices by remember { mutableStateOf(audioSource.inputDevices()) }
     var outputDevices by remember { mutableStateOf(audioSource.outputDevices()) }
+
+    val storedLlm = remember { settings.llmSettings() }
+    var llmBaseUrl by remember { mutableStateOf(storedLlm?.baseUrl.orEmpty()) }
+    var llmModel by remember { mutableStateOf(storedLlm?.model.orEmpty()) }
+    var llmApiKey by remember { mutableStateOf(storedLlm?.apiKey.orEmpty()) }
+    val storedMcp = remember { settings.mcpServerSettings() }
+    var mcpNamespace by remember { mutableStateOf(storedMcp?.namespace ?: "arxiv") }
+    var mcpUrl by remember { mutableStateOf(storedMcp?.url.orEmpty()) }
+    var mcpToken by remember { mutableStateOf(storedMcp?.authToken.orEmpty()) }
+    var savedNotice by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(audioSource) {
         val handle = audioSource.registerListener {
@@ -123,6 +137,98 @@ fun SettingsScreen(
             onStart = { onStartSession(VoiceTrigger.IN_APP_BUTTON) },
             onStop = onStopSession,
         )
+
+        Spacer(Modifier.height(8.dp))
+        SectionTitle("LLM И MCP")
+        DeviceHint("Без базового URL и модели голосовая сессия работает в режиме записи. При настроенном LLM выполняется сквозной цикл: речь → STT → LLM → инструменты MCP → озвучка.")
+        OutlinedTextField(
+            value = llmBaseUrl,
+            onValueChange = { llmBaseUrl = it },
+            label = { Text("Base URL (OpenAI-совместимый)") },
+            placeholder = { Text("http://127.0.0.1:8080/v1") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = llmModel,
+            onValueChange = { llmModel = it },
+            label = { Text("Модель") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = llmApiKey,
+            onValueChange = { llmApiKey = it },
+            label = { Text("API-ключ (необязательно)") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = mcpUrl,
+            onValueChange = { mcpUrl = it },
+            label = { Text("MCP-сервер (Streamable HTTP URL)") },
+            placeholder = { Text("http://127.0.0.1:8765/mcp") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = mcpNamespace,
+            onValueChange = { mcpNamespace = it },
+            label = { Text("Пространство имён инструментов MCP") },
+            placeholder = { Text("arxiv") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = mcpToken,
+            onValueChange = { mcpToken = it },
+            label = { Text("Токен MCP (необязательно)") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = {
+                val baseUrl = llmBaseUrl.trim()
+                val model = llmModel.trim()
+                settings.saveLlmSettings(
+                    if (baseUrl.isEmpty() || model.isEmpty()) {
+                        null
+                    } else {
+                        LlmSettings(baseUrl = baseUrl, model = model, apiKey = llmApiKey.trim())
+                    },
+                )
+                val mcp = mcpUrl.trim()
+                settings.saveMcpServerSettings(
+                    if (mcp.isEmpty()) {
+                        null
+                    } else {
+                        McpServerSettings(
+                            namespace = mcpNamespace.trim().ifEmpty { "arxiv" },
+                            url = mcp,
+                            authToken = mcpToken.trim(),
+                        )
+                    },
+                )
+                savedNotice = if (baseUrl.isEmpty() || model.isEmpty()) {
+                    "Сохранено: режим записи (LLM не настроен)"
+                } else {
+                    "Сохранено: LLM и MCP настроены"
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Сохранить настройки LLM и MCP")
+        }
+        savedNotice?.let { notice ->
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
         SectionTitle("ТРИГГЕР")
@@ -368,6 +474,27 @@ private fun SessionSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        state.partialTranscript?.let { partial ->
+            Text(
+                text = "Распознаётся: " + partial,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        state.transcript?.let { transcript ->
+            Text(
+                text = "Вы: " + transcript,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        state.assistantText?.let { answer ->
+            Text(
+                text = "Hugin: " + answer,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
         state.lastRecording?.let { saved ->
             Text(

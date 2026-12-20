@@ -21,14 +21,14 @@
   - [x] список подключённых устройств ввода и вывода звука через `AudioManager`, обновление по `AudioDeviceCallback`;
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
-- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (68 JVM-тестов в `:app`).
+- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (96 JVM-тестов в `:app`).
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
 - [x] Нативные движки T-One STT и Supertonic TTS (ONNX Runtime, Kotlin), проверены инструментальными тестами на Nothing Phone 4a.
 - [x] `VoiceInteractionService` + состояния сессии (`LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort) в `:app`.
 - [x] Агентное ядро Hugin в `:app` (чистый Kotlin): `SttEngine`, `TtsEngine`, `LlmClient`/`LlmRouter` (SSE), `ToolRegistry` + мосты Munin/MCP, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator`, `MuninAgentMemory`, `McpClient` (Streamable HTTP/SSE) (90 JVM-тестов в `:app`).
 - [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
 
-> Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована, покрыта JVM-тестами и проверена на эмуляторе Android 16 (API 36), включая перезапуск процесса.
+> Важно: триггеры, устройства звука, LLM и MCP настраиваются и сохраняются. При настроенном LLM `VoiceSessionService` выполняет сквозной цикл: речь → T-One STT (с endpointing по RMS) → LLM (SSE) → инструменты Munin/MCP → Supertonic TTS → AudioTrack; без LLM работает режим захвата в WAV. Персистентность Munin (SQLite) покрыта JVM-тестами и проверена на эмуляторе Android 16 (API 36), включая перезапуск процесса; сквозной голосовой цикл на устройстве требует ручной проверки.
 
 ## Что осталось
 
@@ -64,13 +64,15 @@
 - [ ] Проверка сервиса и захвата на реальном устройстве/эмуляторе: разрешения, foreground-уведомление, Bluetooth SCO, поведение при отключении устройства.
 - [ ] Автоматическая остановка/перезапуск захвата при отключении выбранного устройства во время сессии.
 - [x] `VoiceInteractionService` / `VoiceInteractionSessionService` / `VoiceInteractionSession` для роли ассистента и кнопки гарнитуры: `onShow` проверяет триггер `HEADSET_BUTTON` и запускает `VoiceSessionService` (fallback — `MainActivity` для запроса разрешения); `HuginRecognitionService` — заглушка, обязательная для метаданных. Проверено на Nothing Phone 4a: при активной роли ассистента `KEYCODE_ASSIST` запускает сессию (`Слушаю`, запись WAV), после остановки роль возвращена Firefox.
-- [x] Состояния сессии `LISTENING/THINKING/SPEAKING/FOLLOW_UP` (`VoiceSessionPhase`, `VoiceSessionStateMachine`, валидатор переходов, `VoiceSessionBus`) и `ACTION_ABORT`; UI показывает фазу, сервис пока ведёт только `LISTENING ↔ IDLE`.
-- [ ] Расширить foreground service: тип `mediaPlayback`, переводы фаз при интеграции со STT/LLM/TTS, abort во время ответа.
+- [x] Состояния сессии `LISTENING/THINKING/SPEAKING/FOLLOW_UP` (`VoiceSessionPhase`, `VoiceSessionStateMachine`, валидатор переходов, `VoiceSessionBus`), `ACTION_ABORT` и поля `partialTranscript`/`transcript`/`assistantText`; UI показывает фазу, транскрипт и ответ.
+- [x] `VoiceSessionService`: подключены `TOneSttEngine`, `EndpointDetector` (RMS VAD/endpointing), `HuginRuntime` (SQLite Munin), `LlmRouter`, `McpClient` (Streamable HTTP), `SupertonicTtsEngine` и `AgentOrchestrator`; фазы `LISTENING → THINKING → SPEAKING → IDLE`, отмена `ACTION_STOP`/`ACTION_ABORT` во время ответа и глушение AudioTrack.
+- [ ] Расширить foreground service: тип `mediaPlayback` во время озвучки и ручная проверка сквозного цикла на устройстве.
 - [x] `AudioTrack` (`AndroidAudioOutput`) и применение выбранного устройства вывода (`setPreferredDevice`, «Авто» — системный выбор); кнопка «Проверить вывод звука» проигрывает тон 440 Гц. Проверено на Nothing Phone 4a с A9pro-ANC (A2DP, 32 000 кадров доставлено, маршрут `AUDIO_DEVICE_OUT_BLUETOOTH_A2DP`).
 - [ ] Compose-оверлей сессии: partial-транскрипт, активные tool-call'ы, кнопка abort.
 - [ ] Отфильтровать/замапить служебные и дублирующиеся аудиоустройства в списке выбора (на Android 17 встречаются лишние записи «A069 / Аудиоустройство» и дубли встроенных устройств).
 - [ ] Дашборд: логи сессии, список MCP-серверов, просмотр памяти Munin.
-- [ ] Настройки LLM-провайдеров (endpoint, модель, ключ в EncryptedSharedPreferences), проверка конфигурации при старте.
+- [x] Поля настроек LLM (base URL, модель, API-ключ) и MCP-сервера (URL, неймспейс, токен) в `SettingsScreen` + `HuginSettingsStore`; сохранение в `SharedPreferences`.
+- [ ] Перенести API-ключ и токен MCP в `EncryptedSharedPreferences`, добавить проверку конфигурации (ping LLM/MCP) при старте.
 - [ ] Локальные Android-инструменты: AccessibilityService (UI-дерево/тапы/скролл/ввод), NotificationListenerService, Intents/MediaSession/AudioManager.
 - [ ] Разрешения и онбординг: микрофон, уведомления, роль ассистента, доступность, `POST_NOTIFICATIONS`.
 
@@ -80,8 +82,10 @@
 - [x] Модели не коммитятся в git: загружаются через `scripts/push_models.sh` в `filesDir/models/...` (T-One 138 МБ, Supertonic 380 МБ); `ModelLocator` ищет их во внешнем/внутреннем хранилище.
 - [x] `LatencyTracker` (чистый Kotlin) + замеры времени STT/TTS в инструментальных тестах; разблокировка `TtsConfig.sampleRate`/44.1 кГц для `AudioTrack`.
 - [ ] Локальная модель эмбеддингов для `EmbeddingProvider` (выбрать модель по размеру/качеству, ONNX Runtime + токенизатор).
-- [ ] КенЛМ/beam-search декодер T-One (сейчас greedy CTC; `kenlm.bin` не подключён) и VAD/endpointing в сервисе.
-- [ ] Интеграция `TOneSttEngine` и `SupertonicTtsEngine` в `VoiceSessionService`/`AgentOrchestrator` (полный голосовой цикл) и профилирование задержек (STT partial, первый токен LLM, первый звук TTS) на Nothing OS.
+- [x] `EndpointDetector` (RMS VAD/endpointing: старт речи, тишина 1.2 с, таймаут начальной тишины, максимум длины) подключён в `VoiceSessionService`.
+- [ ] КенЛМ/beam-search декодер T-One (сейчас greedy CTC; `kenlm.bin` не подключён).
+- [x] Интеграция `TOneSttEngine` и `SupertonicTtsEngine` в `VoiceSessionService`/`AgentOrchestrator` (полный голосовой цикл).
+- [ ] Профилирование и ручная проверка полного голосового цикла на Nothing OS (STT partial, первый токен LLM, первый звук TTS).
 - [ ] Проверка полного цикла с подключённой Bluetooth-гарнитурой и без неё (захват SCO и вывод A2DP проверены отдельно).
 
 ### Фаза 7 — CI и сопровождение

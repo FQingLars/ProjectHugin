@@ -14,26 +14,79 @@ import android.graphics.drawable.Icon
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import dev.fqinglars.hugin.MainActivity
+import dev.fqinglars.hugin.agent.AgentConfig
+import dev.fqinglars.hugin.agent.AgentEvent
+import dev.fqinglars.hugin.agent.AgentOrchestrator
+import dev.fqinglars.hugin.agent.LlmProviderConfig
+import dev.fqinglars.hugin.agent.LlmRouter
+import dev.fqinglars.hugin.agent.PromptBuilder
+import dev.fqinglars.hugin.agent.SttConfig
+import dev.fqinglars.hugin.agent.SttEvent
+import dev.fqinglars.hugin.agent.ToolRegistry
+import dev.fqinglars.hugin.agent.registerIn
 import dev.fqinglars.hugin.audio.AndroidAudioCapture
 import dev.fqinglars.hugin.audio.AndroidAudioDeviceSource
+import dev.fqinglars.hugin.audio.AndroidAudioOutput
 import dev.fqinglars.hugin.audio.AudioCapture
 import dev.fqinglars.hugin.audio.AudioInputChooser
+import dev.fqinglars.hugin.audio.AudioOutput
 import dev.fqinglars.hugin.audio.RecordingHandle
 import dev.fqinglars.hugin.audio.RecordingStore
+import dev.fqinglars.hugin.mcp.McpClient
+import dev.fqinglars.hugin.mcp.StreamableHttpMcpTransport
+import dev.fqinglars.hugin.mcp.registerTools
+import dev.fqinglars.hugin.models.ModelLocator
+import dev.fqinglars.hugin.runtime.HuginRuntime
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.SharedPreferencesSettingsStorage
+import dev.fqinglars.hugin.stt.EndpointDetector
+import dev.fqinglars.hugin.stt.EndpointSignal
+import dev.fqinglars.hugin.stt.TOneSttEngine
+import dev.fqinglars.hugin.tts.SupertonicTtsEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.UUID
+import kotlin.coroutines.resume
 
 class VoiceSessionService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var settings: HuginSettingsStore
     private lateinit var notificationManager: NotificationManager
     private lateinit var recordingStore: RecordingStore
+
     private var capture: AndroidAudioCapture? = null
     private var recording: RecordingHandle? = null
     private var capturing = false
+    private var lastSavedRecording: SavedRecording? = null
+    private var sessionId: String = ""
+    private var pipelineActive = false
+    private var turnStarted = false
+    private var audioChannel: Channel<ByteArray>? = null
+    private var endpointDetector: EndpointDetector? = null
+    private var sttEngine: TOneSttEngine? = null
+    private var ttsEngine: SupertonicTtsEngine? = null
+    private var runtime: HuginRuntime? = null
+    private var sttJob: Job? = null
+    private var turnJob: Job? = null
+    private val mcpClients = ArrayList<McpClient>()
+    @Volatile
+    private var activeAudioOutput: AndroidAudioOutput? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -74,6 +127,15 @@ class VoiceSessionService : Service() {
         }
         if (capturing) return
 
+        val llm = settings.llmSettings()
+        if (llm != null) {
+            val sttModel = ModelLocator.tOneModel(this)
+            if (!sttModel.isFile) {
+                failAndStop("Модель T-One не найдена: " + sttModel.absolutePath)
+                return
+            }
+        }
+
         val inputs = AndroidAudioDeviceSource(this).inputDevices()
         val choice = AudioInputChooser.choose(settings.preferredInputDeviceId(), inputs)
         val deviceName = choice.deviceId?.let { id -> inputs.firstOrNull { it.id == id }?.name } ?: "Авто"
@@ -86,6 +148,15 @@ class VoiceSessionService : Service() {
         }
         recording = handle
 
+        pipelineActive = llm != null
+        turnStarted = false
+        lastSavedRecording = null
+        sessionId = UUID.randomUUID().toString()
+        if (pipelineActive) {
+            audioChannel = Channel(Channel.UNLIMITED)
+            endpointDetector = EndpointDetector()
+        }
+
         val engine = AndroidAudioCapture(this, choice.deviceId)
         val error = engine.start(object : AudioCapture.Listener {
             override fun onChunk(chunk: ByteArray) {
@@ -96,6 +167,13 @@ class VoiceSessionService : Service() {
                     return
                 }
                 VoiceSessionBus.updateProgress(chunksDelta = 1, bytesDelta = chunk.size.toLong())
+                if (pipelineActive) {
+                    audioChannel?.trySend(chunk)
+                    val signal = endpointDetector?.onChunk(chunk, CHUNK_MS)
+                    if (signal is EndpointSignal.EndpointReached) {
+                        mainHandler.post { onEndpointReached(signal.reason) }
+                    }
+                }
             }
 
             override fun onError(message: String) {
@@ -106,6 +184,9 @@ class VoiceSessionService : Service() {
             recording = null
             runCatching { handle.writer.close() }
             handle.file.delete()
+            audioChannel?.close()
+            audioChannel = null
+            endpointDetector = null
             failAndStop(error)
             return
         }
@@ -118,28 +199,251 @@ class VoiceSessionService : Service() {
                 buildNotification("Триггер: " + trigger.displayName + " · вход: " + deviceName),
             )
         }
+        if (pipelineActive) {
+            startSttCollection()
+        }
+    }
+
+    private fun startSttCollection() {
+        val channel = audioChannel ?: return
+        val modelPath = ModelLocator.tOneModel(this)
+        sttJob = serviceScope.launch(Dispatchers.Default) {
+            try {
+                val engine = sttEngine ?: TOneSttEngine(modelPath).also { sttEngine = it }
+                engine.transcribe(channel.receiveAsFlow(), SttConfig(sampleRate = 16_000)).collect { event ->
+                    withContext(Dispatchers.Main.immediate) { handleSttEvent(event) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (capturing || VoiceSessionBus.state.value.phase == VoiceSessionPhase.THINKING) {
+                        failAndStop(e.message ?: "Ошибка распознавания речи")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleSttEvent(event: SttEvent) {
+        val state = VoiceSessionBus.state.value
+        if (!state.running) return
+        when (event) {
+            is SttEvent.Partial -> {
+                if (state.phase == VoiceSessionPhase.LISTENING) {
+                    VoiceSessionBus.updatePartialTranscript(event.text)
+                }
+            }
+            is SttEvent.Error -> failAndStop(event.message)
+            is SttEvent.Final -> {
+                if (turnStarted) return
+                val text = event.text.trim()
+                if (text.isEmpty()) {
+                    failAndStop("Не удалось распознать речь")
+                    return
+                }
+                turnStarted = true
+                VoiceSessionBus.updateTranscript(text)
+                startAgentTurn(text)
+            }
+        }
+    }
+
+    private fun onEndpointReached(reason: String) {
+        if (!capturing || turnStarted) return
+        if (reason == "no_speech") {
+            failAndStop("Речь не обнаружена")
+            return
+        }
+        stopCaptureAndSave(notify = true)
+        updateNotification("Распознаю…")
+    }
+
+    private fun startAgentTurn(transcript: String) {
+        if (VoiceSessionBus.state.value.phase != VoiceSessionPhase.LISTENING) return
+        VoiceSessionBus.transitionTo(VoiceSessionPhase.THINKING)
+        updateNotification("Думаю…")
+        val savedBeforeTurn = lastSavedRecording
+        val outputDevice = settings.preferredOutputDeviceId()
+        turnJob = serviceScope.launch(Dispatchers.Default) {
+            var finished = false
+            try {
+                val llm = settings.llmSettings() ?: throw IllegalStateException("LLM не настроен")
+                val appRuntime = getRuntime()
+                val registry = ToolRegistry()
+                appRuntime.memoryToolCatalog.registerIn(registry)
+                val mcpConfig = settings.mcpServerSettings()
+                if (mcpConfig != null) {
+                    val headers = if (mcpConfig.authToken.isNotBlank()) {
+                        mapOf("Authorization" to "Bearer " + mcpConfig.authToken)
+                    } else {
+                        emptyMap()
+                    }
+                    val mcpClient = McpClient({
+                        StreamableHttpMcpTransport(mcpConfig.url, extraHeaders = headers)
+                    })
+                    try {
+                        mcpClient.registerTools(registry, mcpConfig.namespace)
+                        synchronized(mcpClients) { mcpClients += mcpClient }
+                    } catch (e: Exception) {
+                        runCatching { mcpClient.close() }
+                        Log.w(TAG, "MCP server unavailable: " + (e.message ?: e::class.simpleName))
+                    }
+                }
+                val tts = getOrCreateTts()
+                val router = LlmRouter(
+                    listOf(
+                        LlmProviderConfig(
+                            id = "primary",
+                            baseUrl = llm.baseUrl,
+                            model = llm.model,
+                            apiKey = llm.apiKey,
+                        ),
+                    ),
+                )
+                val orchestrator = AgentOrchestrator(
+                    llmClient = router,
+                    toolRegistry = registry,
+                    contextAssembler = appRuntime.contextAssembler,
+                    workingContext = appRuntime.workingContext,
+                    ttsEngine = tts,
+                    promptBuilder = PromptBuilder(),
+                    memoryRecorder = appRuntime.memoryRecorder,
+                    config = AgentConfig(recordMemory = true),
+                )
+                val assistant = StringBuilder()
+                var spoke = false
+                orchestrator.run(sessionId, transcript).collect { event ->
+                    when (event) {
+                        is AgentEvent.TextDelta -> {
+                            assistant.append(event.delta)
+                            VoiceSessionBus.updateAssistantText(assistant.toString())
+                        }
+                        is AgentEvent.Sentence, is AgentEvent.ToolCallStarted, is AgentEvent.ToolCallFinished -> Unit
+                        is AgentEvent.Speech -> {
+                            if (!spoke) {
+                                spoke = true
+                                VoiceSessionBus.transitionTo(VoiceSessionPhase.SPEAKING)
+                                updateNotification("Говорю…")
+                            }
+                            val playbackError = playPcm(event.pcm, event.sampleRate, outputDevice)
+                            if (playbackError != null) throw IllegalStateException("Ошибка воспроизведения: " + playbackError)
+                        }
+                        is AgentEvent.Completed -> {
+                            finished = true
+                            VoiceSessionBus.updateAssistantText(event.text)
+                            withContext(Dispatchers.Main.immediate) { finishAfterTurn(savedBeforeTurn, null) }
+                        }
+                        is AgentEvent.Failed -> {
+                            finished = true
+                            withContext(Dispatchers.Main.immediate) { finishAfterTurn(savedBeforeTurn, event.message) }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!finished) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        finishAfterTurn(savedBeforeTurn, e.message ?: "Ошибка агента")
+                    }
+                }
+            } finally {
+                activeAudioOutput = null
+            }
+        }
+    }
+
+    private suspend fun playPcm(pcm: ByteArray, sampleRate: Int, outputDeviceId: Int?): String? {
+        val output = AndroidAudioOutput(applicationContext, outputDeviceId)
+        activeAudioOutput = output
+        return suspendCancellableCoroutine { continuation ->
+            val error = output.play(pcm, sampleRate, object : AudioOutput.Listener {
+                override fun onComplete() {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onError(message: String) {
+                    if (continuation.isActive) continuation.resume(message)
+                }
+            })
+            if (error != null && continuation.isActive) continuation.resume(error)
+            continuation.invokeOnCancellation { output.stop() }
+        }
+    }
+
+    private fun getRuntime(): HuginRuntime {
+        runtime?.let { return it }
+        return HuginRuntime(this).also { runtime = it }
+    }
+
+    private fun getOrCreateTts(): SupertonicTtsEngine? {
+        ttsEngine?.let { return it }
+        val dir = ModelLocator.supertonicOnnxDir(this)
+        val style = ModelLocator.supertonicVoiceStyle(this, "M1")
+        if (!File(dir, "tts.json").isFile || !style.isFile) {
+            Log.w(TAG, "Supertonic models not found in " + dir.absolutePath)
+            return null
+        }
+        return try {
+            SupertonicTtsEngine(dir, style).also { ttsEngine = it }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to initialize TTS: " + (e.message ?: e::class.simpleName))
+            null
+        }
     }
 
     private fun stopSession() {
-        capturing = false
-        capture?.stop()
-        capture = null
-        val saved = finishRecording()
-        VoiceSessionBus.finish(saved = saved, error = null)
+        val saved = stopCaptureAndSave(notify = true)
+        cancelJobsAndAudio()
+        VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = null)
         stopForeground(STOP_FOREGROUND_REMOVE)
-        if (saved != null) notifyRecordingSaved(saved)
         stopSelf()
     }
 
     private fun failAndStop(message: String) {
+        val saved = stopCaptureAndSave(notify = true)
+        cancelJobsAndAudio()
+        VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = message)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun finishAfterTurn(saved: SavedRecording?, error: String?) {
+        cancelJobsAndAudio(includeTurn = false)
+        VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = error)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun stopCaptureAndSave(notify: Boolean): SavedRecording? {
         capturing = false
         capture?.stop()
         capture = null
+        runCatching { audioChannel?.close() }
+        audioChannel = null
+        endpointDetector = null
         val saved = finishRecording()
-        VoiceSessionBus.finish(saved = saved, error = message)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        if (saved != null) notifyRecordingSaved(saved)
-        stopSelf()
+        if (saved != null) {
+            lastSavedRecording = saved
+            if (notify) notifyRecordingSaved(saved)
+        }
+        return saved
+    }
+
+    private fun cancelJobsAndAudio(includeTurn: Boolean = true) {
+        sttJob?.cancel()
+        sttJob = null
+        if (includeTurn) {
+            turnJob?.cancel()
+            turnJob = null
+        }
+        activeAudioOutput?.stop()
+        activeAudioOutput = null
+        synchronized(mcpClients) {
+            mcpClients.forEach { runCatching { it.close() } }
+            mcpClients.clear()
+        }
     }
 
     private fun finishRecording(): SavedRecording? {
@@ -170,6 +474,10 @@ class VoiceSessionService : Service() {
             .setContentIntent(contentPendingIntent())
             .build()
         runCatching { notificationManager.notify(RECORDING_NOTIFICATION_ID, notification) }
+    }
+
+    private fun updateNotification(text: String) {
+        runCatching { notificationManager.notify(NOTIFICATION_ID, buildNotification(text)) }
     }
 
     private fun enterForeground(text: String) {
@@ -235,13 +543,23 @@ class VoiceSessionService : Service() {
         capture?.stop()
         capture = null
         val saved = finishRecording()
+        cancelJobsAndAudio()
         if (VoiceSessionBus.state.value.running || saved != null) {
-            VoiceSessionBus.finish(saved = saved, error = null)
+            VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = null)
         }
+        serviceScope.cancel()
+        sttEngine?.let { runCatching { it.close() } }
+        sttEngine = null
+        ttsEngine?.let { runCatching { it.close() } }
+        ttsEngine = null
+        runtime?.let { runCatching { it.close() } }
+        runtime = null
         super.onDestroy()
     }
 
     companion object {
+        private const val TAG = "VoiceSessionService"
+        private const val CHUNK_MS = 300L
         const val ACTION_START = "dev.fqinglars.hugin.action.START_VOICE_SESSION"
         const val ACTION_STOP = "dev.fqinglars.hugin.action.STOP_VOICE_SESSION"
         const val ACTION_ABORT = "dev.fqinglars.hugin.action.ABORT_VOICE_SESSION"
