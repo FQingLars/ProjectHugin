@@ -17,6 +17,9 @@ class LlmProviderCatalogTest {
         assertTrue(LlmProviderCatalog.byId("opencode")!!.baseUrl.startsWith("https://opencode.ai/zen/v1"))
         assertTrue(LlmProviderCatalog.byId("opencode_go")!!.baseUrl.startsWith("https://opencode.ai/zen/go/v1"))
         assertTrue(LlmProviderCatalog.byId(LlmProviderCatalog.CUSTOM_ID)!!.isCustom)
+        assertEquals("x-opencode-session", LlmProviderCatalog.byId("opencode")!!.sessionHeaderName)
+        assertEquals("x-opencode-session", LlmProviderCatalog.byId("opencode_go")!!.sessionHeaderName)
+        assertEquals(null, LlmProviderCatalog.byId("openrouter")!!.sessionHeaderName)
     }
 
     @Test

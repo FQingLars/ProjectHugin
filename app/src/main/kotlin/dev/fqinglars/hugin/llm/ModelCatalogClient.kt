@@ -29,6 +29,7 @@ class ModelCatalogClient(
         val builder = Request.Builder()
             .url(normalized + "/models")
             .header("Accept", "application/json")
+            .header("User-Agent", "Hugin/0.1.0")
             .get()
         if (apiKey.isNotBlank()) {
             builder.header("Authorization", "Bearer " + apiKey.trim())

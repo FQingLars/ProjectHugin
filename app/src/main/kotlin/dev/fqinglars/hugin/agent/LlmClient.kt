@@ -22,6 +22,7 @@ data class LlmRequest(
     val model: String? = null,
     val temperature: Double? = null,
     val maxTokens: Int? = null,
+    val sessionId: String? = null,
 )
 
 sealed interface LlmChunk {

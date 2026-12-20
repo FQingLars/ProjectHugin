@@ -70,6 +70,8 @@ class LlmRouterTest {
         assertEquals("/v1/chat/completions", request.path)
         assertEquals("Bearer secret", request.getHeader("Authorization"))
         assertEquals("text/event-stream", request.getHeader("Accept"))
+        assertEquals("Hugin/0.1.0", request.getHeader("User-Agent"))
+        assertEquals(null, request.getHeader("x-opencode-session"))
         val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
         assertEquals("test-model", body["model"]!!.jsonPrimitive.content)
         assertTrue(body["stream"]!!.jsonPrimitive.boolean)
@@ -149,6 +151,43 @@ class LlmRouterTest {
         }
         assertTrue(error.message!!.contains("p1"))
         assertTrue(error.message!!.contains("p2"))
+    }
+
+    @Test
+    fun `sends stable session header only for providers that need it`() {
+        server.enqueue(sseResponse("""{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]"))
+        val opencode = LlmProviderConfig(
+            id = "opencode",
+            baseUrl = server.url("/v1").toString(),
+            model = "test-model",
+            sessionHeaderName = "x-opencode-session",
+        )
+        val router = LlmRouter(listOf(opencode))
+        val chunks = runBlocking {
+            router.stream(
+                listOf(LlmMessage(LlmRole.USER, "hi")),
+                emptyList(),
+                LlmRequest(sessionId = "session-abc-123"),
+            ).toList()
+        }
+        assertEquals(listOf(LlmChunk.Text("ok"), LlmChunk.Done("stop")), chunks)
+        val request = server.takeRequest()
+        assertEquals("session-abc-123", request.getHeader("x-opencode-session"))
+        assertEquals("Hugin/0.1.0", request.getHeader("User-Agent"))
+    }
+
+    @Test
+    fun `omits session header when request has no session id`() {
+        server.enqueue(sseResponse("""{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]"))
+        val opencode = LlmProviderConfig(
+            id = "opencode",
+            baseUrl = server.url("/v1").toString(),
+            model = "test-model",
+            sessionHeaderName = "x-opencode-session",
+        )
+        val router = LlmRouter(listOf(opencode))
+        runBlocking { router.stream(listOf(LlmMessage(LlmRole.USER, "hi")), emptyList()).toList() }
+        assertEquals(null, server.takeRequest().getHeader("x-opencode-session"))
     }
 
     @Test

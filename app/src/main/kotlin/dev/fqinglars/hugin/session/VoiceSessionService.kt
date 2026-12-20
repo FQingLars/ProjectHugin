@@ -26,6 +26,7 @@ import dev.fqinglars.hugin.agent.SttConfig
 import dev.fqinglars.hugin.agent.SttEvent
 import dev.fqinglars.hugin.agent.ToolRegistry
 import dev.fqinglars.hugin.agent.registerIn
+import dev.fqinglars.hugin.llm.LlmProviderCatalog
 import dev.fqinglars.hugin.audio.AndroidAudioCapture
 import dev.fqinglars.hugin.audio.AndroidAudioDeviceSource
 import dev.fqinglars.hugin.audio.AndroidAudioOutput
@@ -306,6 +307,7 @@ class VoiceSessionService : Service() {
                             baseUrl = llm.baseUrl,
                             model = llm.model,
                             apiKey = llm.apiKey,
+                            sessionHeaderName = LlmProviderCatalog.byId(llm.providerId)?.sessionHeaderName,
                         ),
                     ),
                 )

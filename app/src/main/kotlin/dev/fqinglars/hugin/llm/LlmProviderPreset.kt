@@ -8,6 +8,7 @@ data class LlmProviderPreset(
     val requiresApiKey: Boolean = true,
     val isCustom: Boolean = false,
     val hint: String = "",
+    val sessionHeaderName: String? = null,
 )
 
 object LlmProviderCatalog {
@@ -20,6 +21,7 @@ object LlmProviderCatalog {
             baseUrl = "https://opencode.ai/zen/v1",
             defaultModels = listOf("big-pickle", "deepseek-v4.1-flash-free", "claude-haiku-5-5"),
             hint = "Ключ OpenCode Zen (opencode.ai/zen)",
+            sessionHeaderName = "x-opencode-session",
         ),
         LlmProviderPreset(
             id = "opencode_go",
@@ -27,6 +29,7 @@ object LlmProviderCatalog {
             baseUrl = "https://opencode.ai/zen/go/v1",
             defaultModels = listOf("deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "minimax-m3", "kimi-k3"),
             hint = "Ключ плана OpenCode Go",
+            sessionHeaderName = "x-opencode-session",
         ),
         LlmProviderPreset(
             id = "openrouter",

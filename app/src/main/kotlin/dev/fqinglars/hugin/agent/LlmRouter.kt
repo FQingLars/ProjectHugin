@@ -37,6 +37,7 @@ data class LlmProviderConfig(
     val apiKey: String = "",
     val extraHeaders: Map<String, String> = emptyMap(),
     val timeoutSeconds: Long = 30,
+    val sessionHeaderName: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Provider id must not be blank" }
@@ -110,11 +111,17 @@ class LlmRouter(
             .url(provider.chatCompletionsUrl().toHttpUrl())
             .header("Accept", "text/event-stream")
             .header("Content-Type", "application/json")
+            .header("User-Agent", USER_AGENT)
             .post(body.toRequestBody(JSON_MEDIA_TYPE))
         if (provider.apiKey.isNotBlank()) {
             requestBuilder.header("Authorization", "Bearer " + provider.apiKey)
         }
         provider.extraHeaders.forEach { (name, value) -> requestBuilder.header(name, value) }
+        val sessionHeader = provider.sessionHeaderName?.trim().orEmpty()
+        val sessionId = request.sessionId?.trim().orEmpty()
+        if (sessionHeader.isNotEmpty() && sessionId.isNotEmpty()) {
+            requestBuilder.header(sessionHeader, sessionId)
+        }
         val call = clients.getValue(provider.id).newCall(requestBuilder.build())
 
         launch(Dispatchers.IO) {
@@ -276,6 +283,7 @@ class LlmRouter(
     }
 
     companion object {
+        const val USER_AGENT = "Hugin/0.1.0"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

@@ -97,6 +97,7 @@ class AgentOrchestratorTest {
         assertFalse(request.messages[0].content.contains("Здравствуй"))
         assertEquals("Здравствуй", request.messages[1].content)
         assertTrue(request.tools.isEmpty())
+        assertEquals("s1", request.request.sessionId)
     }
 
     @Test
@@ -163,6 +164,7 @@ class AgentOrchestratorTest {
         )
 
         assertEquals(2, harness.llm.requests.size)
+        assertEquals(listOf("s1", "s1"), harness.llm.requests.map { it.request.sessionId })
         assertEquals(listOf("weather"), harness.llm.requests[0].tools.map { it.name })
         val secondMessages = harness.llm.requests[1].messages
         assertEquals(

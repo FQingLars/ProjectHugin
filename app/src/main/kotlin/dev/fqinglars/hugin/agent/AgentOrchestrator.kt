@@ -41,6 +41,7 @@ class AgentOrchestrator(
         )
         workingContext.append(sessionId, ConversationTurn(TurnRole.USER, transcript, clock.now()))
         val messages = promptBuilder.buildMessages(context.text, transcript).toMutableList()
+        val llmRequest = config.llmRequest.copy(sessionId = sessionId)
         val splitter = SentenceSplitter()
         val spokenTurns = ArrayList<String>()
         var toolRounds = 0
@@ -49,7 +50,7 @@ class AgentOrchestrator(
             while (true) {
                 val turnText = StringBuilder()
                 val toolCalls = ArrayList<LlmToolCall>()
-                llmClient.stream(messages, toolRegistry.specs(), config.llmRequest).collect { chunk ->
+                llmClient.stream(messages, toolRegistry.specs(), llmRequest).collect { chunk ->
                     when (chunk) {
                         is LlmChunk.Text -> {
                             turnText.append(chunk.delta)
