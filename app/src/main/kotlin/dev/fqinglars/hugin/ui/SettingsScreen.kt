@@ -48,6 +48,7 @@ fun SettingsScreen(
     audioSource: AudioDeviceSource,
     onStartSession: (VoiceTrigger) -> Unit,
     onStopSession: () -> Unit,
+    onTestOutput: (Int?) -> Unit,
     onOpenAssistantSettings: () -> Unit,
 ) {
     var triggers by remember { mutableStateOf(settings.triggerSettings()) }
@@ -169,6 +170,13 @@ fun SettingsScreen(
             selectedId = preferredOutput,
             onSelect = ::selectOutput,
         )
+        Button(
+            onClick = { onTestOutput(preferredOutput) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Проверить вывод звука (тон 440 Гц)")
+        }
 
         Spacer(Modifier.height(16.dp))
     }

@@ -21,7 +21,7 @@
   - [x] список подключённых устройств ввода и вывода звука через `AudioManager`, обновление по `AudioDeviceCallback`;
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
-- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (31 JVM-тест в `:app`).
+- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (39 JVM-тестов в `:app`).
 - [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
 
 > Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована, покрыта JVM-тестами и проверена на эмуляторе Android 16 (API 36), включая перезапуск процесса.
@@ -61,8 +61,9 @@
 - [ ] Автоматическая остановка/перезапуск захвата при отключении выбранного устройства во время сессии.
 - [ ] `VoiceInteractionService` / `VoiceInteractionSessionService` для роли ассистента и кнопки гарнитуры (сейчас сервис принимает `HEADSET_BUTTON`, но системный триггер не подключён).
 - [ ] Расширить foreground service: тип `mediaPlayback`, состояния `LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort, интеграция со STT/LLM/TTS.
-- [ ] `AudioTrack` и применение выбранного устройства вывода (A2DP/LDAC, «Авто» — системный выбор).
+- [x] `AudioTrack` (`AndroidAudioOutput`) и применение выбранного устройства вывода (`setPreferredDevice`, «Авто» — системный выбор); кнопка «Проверить вывод звука» проигрывает тон 440 Гц. Проверено на Nothing Phone 4a с A9pro-ANC (A2DP, 32 000 кадров доставлено, маршрут `AUDIO_DEVICE_OUT_BLUETOOTH_A2DP`).
 - [ ] Compose-оверлей сессии: partial-транскрипт, активные tool-call'ы, кнопка abort.
+- [ ] Отфильтровать/замапить служебные и дублирующиеся аудиоустройства в списке выбора (на Android 17 встречаются лишние записи «A069 / Аудиоустройство» и дубли встроенных устройств).
 - [ ] Дашборд: логи сессии, список MCP-серверов, просмотр памяти Munin.
 - [ ] Настройки LLM-провайдеров (endpoint, модель, ключ в EncryptedSharedPreferences), проверка конфигурации при старте.
 - [ ] Локальные Android-инструменты: AccessibilityService (UI-дерево/тапы/скролл/ввод), NotificationListenerService, Intents/MediaSession/AudioManager.

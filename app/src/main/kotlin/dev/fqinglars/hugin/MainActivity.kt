@@ -8,6 +8,9 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
+import dev.fqinglars.hugin.audio.AndroidAudioOutput
+import dev.fqinglars.hugin.audio.AudioOutput
+import dev.fqinglars.hugin.audio.PcmTone
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +28,7 @@ import dev.fqinglars.hugin.ui.SettingsScreen
 class MainActivity : ComponentActivity() {
     private var pendingTrigger: VoiceTrigger? = null
     private var pendingTileLaunch = false
+    private var audioOutput: AndroidAudioOutput? = null
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -56,6 +60,7 @@ class MainActivity : ComponentActivity() {
                         audioSource = audioSource,
                         onStartSession = ::requestSessionStart,
                         onStopSession = ::stopSession,
+                        onTestOutput = ::playTestTone,
                         onOpenAssistantSettings = ::openAssistantSettings,
                     )
                 }
@@ -101,6 +106,31 @@ class MainActivity : ComponentActivity() {
 
     private fun stopSession() {
         startService(VoiceSessionService.stopIntent(this))
+    }
+
+    private fun playTestTone(outputDeviceId: Int?) {
+        audioOutput?.stop()
+        val output = AndroidAudioOutput(applicationContext, outputDeviceId)
+        audioOutput = output
+        val tone = PcmTone.generate(frequencyHz = 440.0, durationMs = 2000, sampleRate = 16_000, amplitude = 0.25)
+        val error = output.play(tone, 16_000, object : AudioOutput.Listener {
+            override fun onComplete() {
+                runOnUiThread { Toast.makeText(this@MainActivity, "Воспроизведение завершено", Toast.LENGTH_SHORT).show() }
+            }
+
+            override fun onError(message: String) {
+                runOnUiThread { Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show() }
+            }
+        })
+        if (error != null) {
+            Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onDestroy() {
+        audioOutput?.stop()
+        audioOutput = null
+        super.onDestroy()
     }
 
     private fun openAssistantSettings() {
