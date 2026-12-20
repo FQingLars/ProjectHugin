@@ -21,7 +21,7 @@
   - [x] список подключённых устройств ввода и вывода звука через `AudioManager`, обновление по `AudioDeviceCallback`;
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
-- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (96 JVM-тестов в `:app`).
+- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (114 JVM-тестов в `:app`).
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
 - [x] Нативные движки T-One STT и Supertonic TTS (ONNX Runtime, Kotlin), проверены инструментальными тестами на Nothing Phone 4a.
 - [x] `VoiceInteractionService` + состояния сессии (`LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort) в `:app`.
@@ -65,14 +65,16 @@
 - [ ] Автоматическая остановка/перезапуск захвата при отключении выбранного устройства во время сессии.
 - [x] `VoiceInteractionService` / `VoiceInteractionSessionService` / `VoiceInteractionSession` для роли ассистента и кнопки гарнитуры: `onShow` проверяет триггер `HEADSET_BUTTON` и запускает `VoiceSessionService` (fallback — `MainActivity` для запроса разрешения); `HuginRecognitionService` — заглушка, обязательная для метаданных. Проверено на Nothing Phone 4a: при активной роли ассистента `KEYCODE_ASSIST` запускает сессию (`Слушаю`, запись WAV), после остановки роль возвращена Firefox.
 - [x] Состояния сессии `LISTENING/THINKING/SPEAKING/FOLLOW_UP` (`VoiceSessionPhase`, `VoiceSessionStateMachine`, валидатор переходов, `VoiceSessionBus`), `ACTION_ABORT` и поля `partialTranscript`/`transcript`/`assistantText`; UI показывает фазу, транскрипт и ответ.
-- [x] `VoiceSessionService`: подключены `TOneSttEngine`, `EndpointDetector` (RMS VAD/endpointing), `HuginRuntime` (SQLite Munin), `LlmRouter`, `McpClient` (Streamable HTTP), `SupertonicTtsEngine` и `AgentOrchestrator`; фазы `LISTENING → THINKING → SPEAKING → IDLE`, отмена `ACTION_STOP`/`ACTION_ABORT` во время ответа и глушение AudioTrack.
+- [x] `VoiceSessionService`: подключены `TOneSttEngine`, `EndpointDetector` (RMS VAD/endpointing), `HuginRuntime` (SQLite Munin), `LlmRouter`, `McpClient` (Streamable HTTP, все включённые MCP-плагины), `SupertonicTtsEngine` и `AgentOrchestrator`; фазы `LISTENING → THINKING → SPEAKING → IDLE`, отмена `ACTION_STOP`/`ACTION_ABORT` во время ответа, глушение AudioTrack, запись истории сессии при завершении.
 - [ ] Расширить foreground service: тип `mediaPlayback` во время озвучки и ручная проверка сквозного цикла на устройстве.
 - [x] `AudioTrack` (`AndroidAudioOutput`) и применение выбранного устройства вывода (`setPreferredDevice`, «Авто» — системный выбор); кнопка «Проверить вывод звука» проигрывает тон 440 Гц. Проверено на Nothing Phone 4a с A9pro-ANC (A2DP, 32 000 кадров доставлено, маршрут `AUDIO_DEVICE_OUT_BLUETOOTH_A2DP`).
-- [ ] Compose-оверлей сессии: partial-транскрипт, активные tool-call'ы, кнопка abort.
+- [x] Главный экран `MainScreen`: активная сессия (фаза, partial-транскрипт, фраза и ответ, кнопка остановки) и история сессий (`SessionHistoryStore` в `filesDir/session_history.json`, удаление/очистка).
+- [ ] Compose-оверлей сессии: активные tool-call'ы и abort во время ответа.
 - [ ] Отфильтровать/замапить служебные и дублирующиеся аудиоустройства в списке выбора (на Android 17 встречаются лишние записи «A069 / Аудиоустройство» и дубли встроенных устройств).
 - [ ] Дашборд: логи сессии, список MCP-серверов, просмотр памяти Munin.
-- [x] Поля настроек LLM (base URL, модель, API-ключ) и MCP-сервера (URL, неймспейс, токен) в `SettingsScreen` + `HuginSettingsStore`; сохранение в `SharedPreferences`.
-- [ ] Перенести API-ключ и токен MCP в `EncryptedSharedPreferences`, добавить проверку конфигурации (ping LLM/MCP) при старте.
+- [x] Настройки LLM: каталог из 18 провайдеров (OpenCode Zen/Go, OpenRouter, Z.ai, DeepSeek, Qwen, Groq, Mistral, Together, Fireworks, Cerebras, xAI, OpenAI, Moonshot, SiliconFlow, Ollama, LM Studio и свой OpenAI-совместимый), выбор провайдера и модели из выпадающего списка, загрузка моделей из `/models` (`ModelCatalogClient`), API-ключ отдельно для каждого провайдера, поиск по моделям; сохранение в `SharedPreferences`.
+- [x] Настройки MCP как устанавливаемых плагинов: каталог манифестов `assets/mcp-plugins.json` (arXiv), установка/удаление/включение, редактирование URL и токена, добавление своего MCP-плагина; `VoiceSessionService` подключает все включённые плагины.
+- [ ] Перенести API-ключи и токены MCP в `EncryptedSharedPreferences`, добавить проверку конфигурации (ping LLM/MCP) при старте.
 - [ ] Локальные Android-инструменты: AccessibilityService (UI-дерево/тапы/скролл/ввод), NotificationListenerService, Intents/MediaSession/AudioManager.
 - [ ] Разрешения и онбординг: микрофон, уведомления, роль ассистента, доступность, `POST_NOTIFICATIONS`.
 

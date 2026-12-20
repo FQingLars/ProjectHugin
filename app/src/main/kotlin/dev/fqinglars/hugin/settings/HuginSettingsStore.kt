@@ -1,15 +1,16 @@
 package dev.fqinglars.hugin.settings
 
+import dev.fqinglars.hugin.llm.LlmProviderCatalog
+import dev.fqinglars.hugin.mcp.InstalledMcpPlugin
+import dev.fqinglars.hugin.mcp.McpPluginCodec
+import dev.fqinglars.hugin.mcp.McpPluginManifest
+import dev.fqinglars.hugin.mcp.installed
+
 data class LlmSettings(
     val baseUrl: String,
     val model: String,
     val apiKey: String = "",
-)
-
-data class McpServerSettings(
-    val namespace: String,
-    val url: String,
-    val authToken: String = "",
+    val providerId: String = "",
 )
 
 class HuginSettingsStore(private val storage: SettingsStorage) {
@@ -38,62 +39,128 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
         storage.putInt(KEY_OUTPUT_DEVICE, id)
     }
 
+    fun selectedProviderId(): String? =
+        storage.getString(KEY_LLM_PROVIDER)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun saveLlmProvider(providerId: String) {
+        storage.putString(KEY_LLM_PROVIDER, providerId.trim())
+    }
+
+    fun selectedModel(): String? =
+        storage.getString(KEY_LLM_MODEL)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun saveLlmModel(model: String?) {
+        storage.putString(KEY_LLM_MODEL, model?.trim()?.takeIf { it.isNotEmpty() })
+    }
+
+    fun apiKeyFor(providerId: String): String =
+        storage.getString(apiKeyKey(providerId)).orEmpty()
+
+    fun saveApiKey(providerId: String, apiKey: String?) {
+        val value = apiKey?.trim()?.takeIf { it.isNotEmpty() }
+        storage.putString(apiKeyKey(providerId), value)
+    }
+
+    fun customBaseUrl(): String = storage.getString(KEY_LLM_CUSTOM_BASE_URL)?.trim().orEmpty()
+
+    fun saveCustomBaseUrl(url: String?) {
+        storage.putString(KEY_LLM_CUSTOM_BASE_URL, url?.trim()?.takeIf { it.isNotEmpty() })
+    }
+
     fun llmSettings(): LlmSettings? {
-        val baseUrl = storage.getString(KEY_LLM_BASE_URL)?.trim().orEmpty()
-        val model = storage.getString(KEY_LLM_MODEL)?.trim().orEmpty()
-        if (baseUrl.isEmpty() || model.isEmpty()) return null
+        val storedProvider = selectedProviderId()
+        val providerId = when {
+            storedProvider != null -> storedProvider
+            storage.getString(KEY_LLM_BASE_URL).isNullOrBlank() -> return null
+            else -> LlmProviderCatalog.CUSTOM_ID
+        }
+        val preset = LlmProviderCatalog.byId(providerId)
+        val baseUrl = when {
+            preset != null && !preset.isCustom -> preset.baseUrl
+            else -> customBaseUrl().ifEmpty { storage.getString(KEY_LLM_BASE_URL)?.trim().orEmpty() }
+        }
+        val model = selectedModel() ?: return null
+        if (baseUrl.isEmpty()) return null
+        val apiKey = apiKeyFor(providerId).ifEmpty { storage.getString(KEY_LLM_API_KEY).orEmpty() }
         return LlmSettings(
             baseUrl = baseUrl,
             model = model,
-            apiKey = storage.getString(KEY_LLM_API_KEY).orEmpty(),
+            apiKey = apiKey,
+            providerId = providerId,
         )
     }
 
-    fun saveLlmSettings(settings: LlmSettings?) {
-        if (settings == null) {
-            storage.putString(KEY_LLM_BASE_URL, null)
-            storage.putString(KEY_LLM_MODEL, null)
-            storage.putString(KEY_LLM_API_KEY, null)
-            return
-        }
-        storage.putString(KEY_LLM_BASE_URL, settings.baseUrl.trim())
-        storage.putString(KEY_LLM_MODEL, settings.model.trim())
-        storage.putString(KEY_LLM_API_KEY, settings.apiKey.trim())
-    }
-
-    fun mcpServerSettings(): McpServerSettings? {
-        val url = storage.getString(KEY_MCP_URL)?.trim().orEmpty()
-        if (url.isEmpty()) return null
-        val namespace = storage.getString(KEY_MCP_NAMESPACE)?.trim().orEmpty().ifEmpty { "arxiv" }
-        return McpServerSettings(
-            namespace = namespace,
-            url = url,
+    fun installedMcpPlugins(): List<InstalledMcpPlugin> {
+        val raw = storage.getString(KEY_MCP_PLUGINS)
+        if (raw != null) return McpPluginCodec.decode(raw)
+        val legacyUrl = storage.getString(KEY_MCP_URL)?.trim().orEmpty()
+        if (legacyUrl.isEmpty()) return emptyList()
+        val migrated = InstalledMcpPlugin(
+            id = "legacy",
+            name = "MCP-сервер",
+            namespace = storage.getString(KEY_MCP_NAMESPACE)?.trim().orEmpty().ifEmpty { "arxiv" },
+            url = legacyUrl,
             authToken = storage.getString(KEY_MCP_TOKEN).orEmpty(),
+            enabled = true,
         )
+        saveInstalledMcpPlugins(listOf(migrated))
+        return listOf(migrated)
     }
 
-    fun saveMcpServerSettings(settings: McpServerSettings?) {
-        if (settings == null) {
-            storage.putString(KEY_MCP_NAMESPACE, null)
-            storage.putString(KEY_MCP_URL, null)
-            storage.putString(KEY_MCP_TOKEN, null)
-            return
-        }
-        storage.putString(KEY_MCP_NAMESPACE, settings.namespace.trim().ifEmpty { "arxiv" })
-        storage.putString(KEY_MCP_URL, settings.url.trim())
-        storage.putString(KEY_MCP_TOKEN, settings.authToken.trim())
+    fun saveInstalledMcpPlugins(plugins: List<InstalledMcpPlugin>) {
+        storage.putString(KEY_MCP_PLUGINS, McpPluginCodec.encode(plugins))
     }
+
+    fun installMcpPlugin(manifest: McpPluginManifest): List<InstalledMcpPlugin> {
+        val current = installedMcpPlugins()
+        if (current.any { it.id == manifest.id }) return current
+        val updated = current + manifest.installed()
+        saveInstalledMcpPlugins(updated)
+        return updated
+    }
+
+    fun uninstallMcpPlugin(id: String): List<InstalledMcpPlugin> {
+        val updated = installedMcpPlugins().filterNot { it.id == id }
+        saveInstalledMcpPlugins(updated)
+        return updated
+    }
+
+    fun setMcpPluginEnabled(id: String, enabled: Boolean): List<InstalledMcpPlugin> {
+        val updated = installedMcpPlugins().map { if (it.id == id) it.copy(enabled = enabled) else it }
+        saveInstalledMcpPlugins(updated)
+        return updated
+    }
+
+    fun updateMcpPlugin(plugin: InstalledMcpPlugin): List<InstalledMcpPlugin> {
+        val current = installedMcpPlugins()
+        val exists = current.any { it.id == plugin.id }
+        val updated = if (exists) {
+            current.map { if (it.id == plugin.id) plugin else it }
+        } else {
+            current + plugin
+        }
+        saveInstalledMcpPlugins(updated)
+        return updated
+    }
+
+    fun enabledMcpPlugins(): List<InstalledMcpPlugin> = installedMcpPlugins()
+        .filter { it.enabled && it.url.isNotBlank() && it.namespace.isNotBlank() }
 
     companion object {
         const val PREFS_NAME = "hugin_settings"
         private const val KEY_TRIGGERS = "triggers"
         private const val KEY_INPUT_DEVICE = "preferred_input_device_id"
         private const val KEY_OUTPUT_DEVICE = "preferred_output_device_id"
-        private const val KEY_LLM_BASE_URL = "llm_base_url"
+        private const val KEY_LLM_PROVIDER = "llm_provider"
         private const val KEY_LLM_MODEL = "llm_model"
+        private const val KEY_LLM_CUSTOM_BASE_URL = "llm_custom_base_url"
+        private const val KEY_LLM_BASE_URL = "llm_base_url"
         private const val KEY_LLM_API_KEY = "llm_api_key"
+        private const val KEY_MCP_PLUGINS = "mcp_plugins_json"
         private const val KEY_MCP_URL = "mcp_url"
         private const val KEY_MCP_NAMESPACE = "mcp_namespace"
         private const val KEY_MCP_TOKEN = "mcp_token"
+
+        private fun apiKeyKey(providerId: String): String = "llm_api_key_" + providerId.trim()
     }
 }

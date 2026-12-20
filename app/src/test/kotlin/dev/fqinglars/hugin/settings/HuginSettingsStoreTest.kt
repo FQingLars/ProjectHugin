@@ -1,5 +1,7 @@
 package dev.fqinglars.hugin.settings
 
+import dev.fqinglars.hugin.mcp.InstalledMcpPlugin
+import dev.fqinglars.hugin.mcp.McpPluginManifest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -39,6 +41,10 @@ class HuginSettingsStoreTest {
         assertEquals(setOf(TriggerType.IN_APP_BUTTON), store.triggerSettings().enabled)
         assertNull(store.preferredInputDeviceId())
         assertNull(store.preferredOutputDeviceId())
+        assertNull(store.selectedProviderId())
+        assertNull(store.selectedModel())
+        assertNull(store.llmSettings())
+        assertTrue(store.installedMcpPlugins().isEmpty())
     }
 
     @Test
@@ -106,34 +112,117 @@ class HuginSettingsStoreTest {
     }
 
     @Test
-    fun `llm settings are null until base url and model are both present`() {
-        assertNull(store.llmSettings())
-        store.saveLlmSettings(LlmSettings(baseUrl = "http://127.0.0.1:8080/v1", model = ""))
+    fun `provider preset resolves base url and per-provider api keys persist`() {
+        store.saveLlmProvider("openrouter")
         assertNull(store.llmSettings())
 
-        store.saveLlmSettings(LlmSettings(baseUrl = " http://127.0.0.1:8080/v1 ", model = " qwen ", apiKey = " secret "))
-        val reloaded = HuginSettingsStore(storage).llmSettings()
-        assertEquals(LlmSettings("http://127.0.0.1:8080/v1", "qwen", "secret"), reloaded)
+        store.saveLlmModel("qwen/qwen3-235b-a22b")
+        store.saveApiKey("openrouter", " sk-or ")
+        val openrouter = store.llmSettings()
+        assertEquals("https://openrouter.ai/api/v1", openrouter?.baseUrl)
+        assertEquals("qwen/qwen3-235b-a22b", openrouter?.model)
+        assertEquals("sk-or", openrouter?.apiKey)
+        assertEquals("openrouter", openrouter?.providerId)
 
-        reloaded?.let { store.saveLlmSettings(LlmSettings(it.baseUrl, it.model, apiKey = "")) }
-        assertEquals("", store.llmSettings()?.apiKey)
+        store.saveLlmProvider("zai")
+        store.saveLlmModel("glm-5.3")
+        store.saveApiKey("zai", "z-key")
+        val zai = HuginSettingsStore(storage).llmSettings()
+        assertEquals("https://api.z.ai/api/paas/v4", zai?.baseUrl)
+        assertEquals("glm-5.3", zai?.model)
+        assertEquals("z-key", zai?.apiKey)
+        assertEquals("z-key", HuginSettingsStore(storage).apiKeyFor("zai"))
+        assertEquals("sk-or", HuginSettingsStore(storage).apiKeyFor("openrouter"))
 
-        store.saveLlmSettings(null)
-        assertNull(store.llmSettings())
+        store.saveApiKey("zai", "   ")
+        assertEquals("", HuginSettingsStore(storage).apiKeyFor("zai"))
     }
 
     @Test
-    fun `mcp server settings default namespace and can be cleared`() {
-        assertNull(store.mcpServerSettings())
-        store.saveMcpServerSettings(McpServerSettings(namespace = "", url = " http://127.0.0.1:8765/mcp ", authToken = "t"))
-        val reloaded = HuginSettingsStore(storage).mcpServerSettings()
-        assertEquals(McpServerSettings("arxiv", "http://127.0.0.1:8765/mcp", "t"), reloaded)
+    fun `custom provider uses saved base url`() {
+        store.saveLlmProvider("custom")
+        store.saveLlmModel("local-model")
+        assertNull(store.llmSettings())
 
-        store.saveMcpServerSettings(McpServerSettings("papers", "http://127.0.0.1:8765/mcp"))
-        assertEquals("papers", store.mcpServerSettings()?.namespace)
-        assertEquals("", store.mcpServerSettings()?.authToken)
+        store.saveCustomBaseUrl(" http://127.0.0.1:1234/v1 ")
+        val custom = store.llmSettings()
+        assertEquals("http://127.0.0.1:1234/v1", custom?.baseUrl)
+        assertEquals("local-model", custom?.model)
+        assertEquals("", custom?.apiKey)
+        assertEquals("custom", custom?.providerId)
+    }
 
-        store.saveMcpServerSettings(null)
-        assertNull(store.mcpServerSettings())
+    @Test
+    fun `legacy llm settings resolve as custom provider`() {
+        storage.putString("llm_base_url", "http://legacy/v1")
+        storage.putString("llm_model", "legacy-model")
+        storage.putString("llm_api_key", "legacy-key")
+
+        val resolved = store.llmSettings()
+        assertEquals("http://legacy/v1", resolved?.baseUrl)
+        assertEquals("legacy-model", resolved?.model)
+        assertEquals("legacy-key", resolved?.apiKey)
+        assertEquals("custom", resolved?.providerId)
+    }
+
+    @Test
+    fun `mcp plugins install toggle update and uninstall`() {
+        val manifest = McpPluginManifest(
+            id = "arxiv",
+            name = "arXiv",
+            description = "Papers",
+            namespace = "arxiv",
+            url = "http://127.0.0.1:8765/mcp",
+        )
+        val installed = store.installMcpPlugin(manifest)
+        assertEquals(1, installed.size)
+        assertEquals(manifest.id, installed.single().id)
+        assertEquals(1, store.installMcpPlugin(manifest).size)
+        assertEquals(1, store.enabledMcpPlugins().size)
+
+        store.setMcpPluginEnabled("arxiv", false)
+        assertTrue(store.enabledMcpPlugins().isEmpty())
+        assertTrue(store.installedMcpPlugins().single().enabled.not())
+
+        store.setMcpPluginEnabled("arxiv", true)
+        store.updateMcpPlugin(
+            store.installedMcpPlugins().single().copy(url = "http://host:9999/mcp", authToken = "t"),
+        )
+        val updated = HuginSettingsStore(storage).installedMcpPlugins().single()
+        assertEquals("http://host:9999/mcp", updated.url)
+        assertEquals("t", updated.authToken)
+
+        store.uninstallMcpPlugin("arxiv")
+        assertTrue(store.installedMcpPlugins().isEmpty())
+    }
+
+    @Test
+    fun `custom mcp plugin can be added via update`() {
+        val plugin = InstalledMcpPlugin(
+            id = "custom-1",
+            name = "My server",
+            namespace = "mine",
+            url = "http://10.0.0.2:8765/mcp",
+            authToken = "token",
+            requiresToken = true,
+        )
+        store.updateMcpPlugin(plugin)
+        assertEquals(listOf(plugin), store.installedMcpPlugins())
+        assertEquals(listOf(plugin), store.enabledMcpPlugins())
+    }
+
+    @Test
+    fun `legacy single mcp server migrates into installed plugin`() {
+        storage.putString("mcp_url", "http://legacy:8765/mcp")
+        storage.putString("mcp_namespace", "papers")
+        storage.putString("mcp_token", "secret")
+
+        val plugins = store.installedMcpPlugins()
+        assertEquals(1, plugins.size)
+        assertEquals("http://legacy:8765/mcp", plugins.single().url)
+        assertEquals("papers", plugins.single().namespace)
+        assertEquals("secret", plugins.single().authToken)
+        assertTrue(plugins.single().enabled)
+        assertEquals(1, store.installedMcpPlugins().size)
     }
 }

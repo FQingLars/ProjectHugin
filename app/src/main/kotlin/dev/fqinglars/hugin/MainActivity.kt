@@ -18,12 +18,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import dev.fqinglars.hugin.audio.AndroidAudioDeviceSource
+import dev.fqinglars.hugin.session.SessionHistory
 import dev.fqinglars.hugin.session.VoiceSessionService
 import dev.fqinglars.hugin.session.VoiceTrigger
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.SharedPreferencesSettingsStorage
+import dev.fqinglars.hugin.ui.HuginApp
 import dev.fqinglars.hugin.ui.HuginTheme
-import dev.fqinglars.hugin.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
     private var pendingTrigger: VoiceTrigger? = null
@@ -49,13 +50,14 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences(HuginSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
         val settings = HuginSettingsStore(SharedPreferencesSettingsStorage(prefs))
         val audioSource = AndroidAudioDeviceSource(applicationContext)
+        SessionHistory.initialize(applicationContext)
         setContent {
             HuginTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    SettingsScreen(
+                    HuginApp(
                         settings = settings,
                         audioSource = audioSource,
-                        onStartSession = ::requestSessionStart,
+                        onStartSession = { requestSessionStart(VoiceTrigger.IN_APP_BUTTON) },
                         onStopSession = ::stopSession,
                         onTestOutput = ::playTestTone,
                         onOpenAssistantSettings = ::openAssistantSettings,

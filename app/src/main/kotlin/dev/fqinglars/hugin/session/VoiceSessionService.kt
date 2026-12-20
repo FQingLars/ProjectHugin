@@ -41,6 +41,8 @@ import dev.fqinglars.hugin.models.ModelLocator
 import dev.fqinglars.hugin.runtime.HuginRuntime
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.SharedPreferencesSettingsStorage
+import dev.fqinglars.hugin.session.SessionHistory
+import dev.fqinglars.hugin.session.SessionHistoryEntry
 import dev.fqinglars.hugin.stt.EndpointDetector
 import dev.fqinglars.hugin.stt.EndpointSignal
 import dev.fqinglars.hugin.stt.TOneSttEngine
@@ -75,6 +77,8 @@ class VoiceSessionService : Service() {
     private var capturing = false
     private var lastSavedRecording: SavedRecording? = null
     private var sessionId: String = ""
+    private var sessionStartedAtMs = 0L
+    private var historyRecorded = false
     private var pipelineActive = false
     private var turnStarted = false
     private var audioChannel: Channel<ByteArray>? = null
@@ -94,6 +98,7 @@ class VoiceSessionService : Service() {
         settings = HuginSettingsStore(SharedPreferencesSettingsStorage(prefs))
         notificationManager = getSystemService(NotificationManager::class.java)
         recordingStore = RecordingStore(File(filesDir, "recordings"))
+        SessionHistory.initialize(applicationContext)
         ensureChannels()
     }
 
@@ -110,6 +115,9 @@ class VoiceSessionService : Service() {
 
     private fun handleStart(intent: Intent) {
         notificationManager.cancel(RECORDING_NOTIFICATION_ID)
+        sessionId = ""
+        sessionStartedAtMs = 0L
+        historyRecorded = false
         enterForeground("Подготовка…")
 
         val trigger = VoiceTrigger.fromName(intent.getStringExtra(EXTRA_TRIGGER))
@@ -152,6 +160,7 @@ class VoiceSessionService : Service() {
         turnStarted = false
         lastSavedRecording = null
         sessionId = UUID.randomUUID().toString()
+        sessionStartedAtMs = System.currentTimeMillis()
         if (pipelineActive) {
             audioChannel = Channel(Channel.UNLIMITED)
             endpointDetector = EndpointDetector()
@@ -272,22 +281,21 @@ class VoiceSessionService : Service() {
                 val appRuntime = getRuntime()
                 val registry = ToolRegistry()
                 appRuntime.memoryToolCatalog.registerIn(registry)
-                val mcpConfig = settings.mcpServerSettings()
-                if (mcpConfig != null) {
-                    val headers = if (mcpConfig.authToken.isNotBlank()) {
-                        mapOf("Authorization" to "Bearer " + mcpConfig.authToken)
+                for (plugin in settings.enabledMcpPlugins()) {
+                    val headers = if (plugin.authToken.isNotBlank()) {
+                        mapOf("Authorization" to "Bearer " + plugin.authToken)
                     } else {
                         emptyMap()
                     }
                     val mcpClient = McpClient({
-                        StreamableHttpMcpTransport(mcpConfig.url, extraHeaders = headers)
+                        StreamableHttpMcpTransport(plugin.url, extraHeaders = headers)
                     })
                     try {
-                        mcpClient.registerTools(registry, mcpConfig.namespace)
+                        mcpClient.registerTools(registry, plugin.namespace)
                         synchronized(mcpClients) { mcpClients += mcpClient }
                     } catch (e: Exception) {
                         runCatching { mcpClient.close() }
-                        Log.w(TAG, "MCP server unavailable: " + (e.message ?: e::class.simpleName))
+                        Log.w(TAG, "MCP plugin " + plugin.id + " unavailable: " + (e.message ?: e::class.simpleName))
                     }
                 }
                 val tts = getOrCreateTts()
@@ -396,24 +404,47 @@ class VoiceSessionService : Service() {
     private fun stopSession() {
         val saved = stopCaptureAndSave(notify = true)
         cancelJobsAndAudio()
-        VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = null)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishSession(saved, null)
     }
 
     private fun failAndStop(message: String) {
         val saved = stopCaptureAndSave(notify = true)
         cancelJobsAndAudio()
-        VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = message)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishSession(saved, message)
     }
 
     private fun finishAfterTurn(saved: SavedRecording?, error: String?) {
         cancelJobsAndAudio(includeTurn = false)
-        VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = error)
+        finishSession(saved, error)
+    }
+
+    private fun finishSession(saved: SavedRecording?, error: String?) {
+        val effectiveSaved = saved ?: lastSavedRecording
+        recordHistory(error)
+        VoiceSessionBus.finish(saved = effectiveSaved, error = error)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun recordHistory(error: String?) {
+        if (historyRecorded || sessionId.isEmpty()) return
+        val current = VoiceSessionBus.state.value
+        val recording = lastSavedRecording
+        val entry = SessionHistoryEntry(
+            id = sessionId,
+            startedAtMs = sessionStartedAtMs,
+            finishedAtMs = System.currentTimeMillis(),
+            trigger = current.trigger?.name,
+            transcript = current.transcript,
+            assistantText = current.assistantText,
+            error = error,
+            recordingFileName = recording?.fileName,
+            recordingDurationMs = recording?.durationMs ?: 0,
+            inputDeviceName = current.inputDeviceName,
+        )
+        if (!entry.hasContent) return
+        historyRecorded = true
+        SessionHistory.add(entry)
     }
 
     private fun stopCaptureAndSave(notify: Boolean): SavedRecording? {
@@ -543,7 +574,11 @@ class VoiceSessionService : Service() {
         capture?.stop()
         capture = null
         val saved = finishRecording()
+        if (saved != null) lastSavedRecording = saved
         cancelJobsAndAudio()
+        if (sessionId.isNotEmpty() && !historyRecorded) {
+            recordHistory(null)
+        }
         if (VoiceSessionBus.state.value.running || saved != null) {
             VoiceSessionBus.finish(saved = saved ?: lastSavedRecording, error = null)
         }

@@ -3,74 +3,144 @@ package dev.fqinglars.hugin.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.fqinglars.hugin.audio.AudioDeviceOption
 import dev.fqinglars.hugin.audio.AudioDeviceSelection
 import dev.fqinglars.hugin.audio.AudioDeviceSource
-import dev.fqinglars.hugin.session.VoiceSessionBus
-import dev.fqinglars.hugin.session.VoiceSessionState
-import dev.fqinglars.hugin.session.VoiceTrigger
+import dev.fqinglars.hugin.llm.LlmProviderCatalog
+import dev.fqinglars.hugin.llm.LlmProviderPreset
+import dev.fqinglars.hugin.llm.ModelCatalogClient
+import dev.fqinglars.hugin.llm.ModelOption
+import dev.fqinglars.hugin.mcp.InstalledMcpPlugin
+import dev.fqinglars.hugin.mcp.McpPluginCatalog
+import dev.fqinglars.hugin.mcp.McpPluginManifest
 import dev.fqinglars.hugin.settings.HuginSettingsStore
-import dev.fqinglars.hugin.settings.LlmSettings
-import dev.fqinglars.hugin.settings.McpServerSettings
 import dev.fqinglars.hugin.settings.TriggerType
+import kotlinx.coroutines.launch
+import java.util.UUID
 
 @Composable
 fun SettingsScreen(
     settings: HuginSettingsStore,
     audioSource: AudioDeviceSource,
-    onStartSession: (VoiceTrigger) -> Unit,
-    onStopSession: () -> Unit,
+    onBack: () -> Unit,
     onTestOutput: (Int?) -> Unit,
     onOpenAssistantSettings: () -> Unit,
 ) {
+    val context = LocalContext.current
     var triggers by remember { mutableStateOf(settings.triggerSettings()) }
-    val sessionState by VoiceSessionBus.state.collectAsState()
     var preferredInput by remember { mutableStateOf(settings.preferredInputDeviceId()) }
     var preferredOutput by remember { mutableStateOf(settings.preferredOutputDeviceId()) }
     var inputDevices by remember { mutableStateOf(audioSource.inputDevices()) }
     var outputDevices by remember { mutableStateOf(audioSource.outputDevices()) }
 
-    val storedLlm = remember { settings.llmSettings() }
-    var llmBaseUrl by remember { mutableStateOf(storedLlm?.baseUrl.orEmpty()) }
-    var llmModel by remember { mutableStateOf(storedLlm?.model.orEmpty()) }
-    var llmApiKey by remember { mutableStateOf(storedLlm?.apiKey.orEmpty()) }
-    val storedMcp = remember { settings.mcpServerSettings() }
-    var mcpNamespace by remember { mutableStateOf(storedMcp?.namespace ?: "arxiv") }
-    var mcpUrl by remember { mutableStateOf(storedMcp?.url.orEmpty()) }
-    var mcpToken by remember { mutableStateOf(storedMcp?.authToken.orEmpty()) }
-    var savedNotice by remember { mutableStateOf<String?>(null) }
+    val pluginCatalog = remember { McpPluginCatalog.load(context) }
+    var installedPlugins by remember { mutableStateOf(settings.installedMcpPlugins()) }
+    var customName by remember { mutableStateOf("") }
+    var customNamespace by remember { mutableStateOf("") }
+    var customUrl by remember { mutableStateOf("") }
+    var customToken by remember { mutableStateOf("") }
+
+    val initialProviderId = settings.selectedProviderId()
+        ?: settings.llmSettings()?.providerId
+        ?: LlmProviderCatalog.presets.first().id
+    var providerId by remember { mutableStateOf(initialProviderId) }
+    val preset = LlmProviderCatalog.byId(providerId) ?: LlmProviderCatalog.presets.first()
+    var apiKey by remember(providerId) { mutableStateOf(settings.apiKeyFor(providerId)) }
+    var customBaseUrl by remember { mutableStateOf(settings.customBaseUrl()) }
+    var selectedModel by remember { mutableStateOf(settings.selectedModel()) }
+    var models by remember { mutableStateOf(preset.defaultModels.map { ModelOption(it) }) }
+    var modelError by remember { mutableStateOf<String?>(null) }
+    var modelLoading by remember { mutableStateOf(false) }
+    var modelQuery by remember { mutableStateOf("") }
+    var providerExpanded by remember { mutableStateOf(false) }
+    var modelExpanded by remember { mutableStateOf(false) }
+    val modelClient = remember { ModelCatalogClient() }
+    val scope = rememberCoroutineScope()
+
+    fun startModelLoad() {
+        val baseUrl = (if (preset.isCustom) customBaseUrl.trim() else preset.baseUrl).trim()
+        if (baseUrl.isEmpty()) {
+            modelError = "Укажите Base URL провайдера"
+            return
+        }
+        if (modelLoading) return
+        modelLoading = true
+        modelError = null
+        val key = apiKey.trim()
+        val requestedProvider = providerId
+        scope.launch {
+            try {
+                val loaded = modelClient.listModels(baseUrl, key)
+                if (providerId == requestedProvider) models = loaded
+            } catch (e: Exception) {
+                if (providerId == requestedProvider) {
+                    modelError = e.message ?: "Не удалось загрузить список моделей"
+                    if (models.isEmpty()) {
+                        models = preset.defaultModels.map { ModelOption(it) }
+                    }
+                }
+            } finally {
+                if (providerId == requestedProvider) modelLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(providerId) {
+        models = preset.defaultModels.map { ModelOption(it) }
+        modelError = null
+        modelQuery = ""
+        modelLoading = false
+        val key = settings.apiKeyFor(providerId).trim()
+        val canAutoLoad = !preset.isCustom && (
+            !preset.requiresApiKey || key.isNotBlank() ||
+                providerId == "opencode" || providerId == "opencode_go" || providerId == "openrouter"
+            )
+        if (canAutoLoad) {
+            startModelLoad()
+        } else if (preset.requiresApiKey && key.isBlank()) {
+            modelError = "Введите API-ключ и нажмите «Загрузить модели»"
+        }
+    }
 
     DisposableEffect(audioSource) {
         val handle = audioSource.registerListener {
@@ -109,6 +179,19 @@ fun SettingsScreen(
         settings.setPreferredOutputDeviceId(next)
     }
 
+    fun selectProvider(id: String) {
+        providerExpanded = false
+        if (id == providerId) return
+        providerId = id
+        settings.saveLlmProvider(id)
+        selectedModel = null
+        settings.saveLlmModel(null)
+        modelExpanded = false
+        models = emptyList()
+        modelQuery = ""
+        modelError = null
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -116,123 +199,319 @@ fun SettingsScreen(
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "‹ Назад",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(onClick = onBack)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+            Spacer(Modifier.fillMaxWidth(0.05f))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "НАСТРОЙКИ",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 3.sp,
+                )
+                Text(
+                    text = "LLM, MCP-плагины, триггеры и звук",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        SectionTitle("ПРОВАЙДЕР LLM")
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { providerExpanded = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Провайдер",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(text = preset.name, style = MaterialTheme.typography.bodyLarge)
+                }
+                Text("▾", style = MaterialTheme.typography.bodyLarge)
+            }
+            DropdownMenu(
+                expanded = providerExpanded,
+                onDismissRequest = { providerExpanded = false },
+                modifier = Modifier.heightIn(max = 420.dp),
+            ) {
+                LlmProviderCatalog.presets.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option.name) },
+                        onClick = { selectProvider(option.id) },
+                    )
+                }
+            }
+        }
+        if (preset.hint.isNotBlank()) {
+            DeviceHint(preset.hint)
+        }
+
+        if (preset.isCustom) {
+            OutlinedTextField(
+                value = customBaseUrl,
+                onValueChange = {
+                    customBaseUrl = it
+                    settings.saveCustomBaseUrl(it)
+                },
+                label = { Text("Base URL (OpenAI-совместимый)") },
+                placeholder = { Text("https://host/v1") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (preset.requiresApiKey || preset.isCustom) {
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = {
+                    apiKey = it
+                    settings.saveApiKey(providerId, it)
+                },
+                label = { Text("API-ключ") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Модель",
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = { startModelLoad() },
+                enabled = !modelLoading,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(if (modelLoading) "Загрузка…" else "Загрузить модели")
+            }
+        }
+
+        if (models.size > 8) {
+            OutlinedTextField(
+                value = modelQuery,
+                onValueChange = { modelQuery = it },
+                label = { Text("Поиск модели") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        val filteredModels = if (modelQuery.isBlank()) {
+            models
+        } else {
+            models.filter {
+                it.id.contains(modelQuery.trim(), ignoreCase = true) ||
+                    it.label.contains(modelQuery.trim(), ignoreCase = true)
+            }
+        }
+        val visibleModels = filteredModels.take(150)
+        val selectedLabel = models.firstOrNull { it.id == selectedModel }?.label
+            ?: selectedModel
+            ?: "Выберите модель"
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { if (visibleModels.isNotEmpty()) modelExpanded = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(
+                    text = selectedLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("▾", style = MaterialTheme.typography.bodyLarge)
+            }
+            DropdownMenu(
+                expanded = modelExpanded,
+                onDismissRequest = { modelExpanded = false },
+                modifier = Modifier.heightIn(max = 360.dp),
+            ) {
+                if (visibleModels.isEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("Нет доступных моделей") },
+                        onClick = {},
+                        enabled = false,
+                    )
+                } else {
+                    visibleModels.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            onClick = {
+                                selectedModel = option.id
+                                settings.saveLlmModel(option.id)
+                                modelExpanded = false
+                            },
+                        )
+                    }
+                    if (filteredModels.size > visibleModels.size) {
+                        DropdownMenuItem(
+                            text = { Text("Уточните поиск: ещё " + (filteredModels.size - visibleModels.size)) },
+                            onClick = {},
+                            enabled = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (preset.isCustom) {
+            OutlinedTextField(
+                value = selectedModel.orEmpty(),
+                onValueChange = {
+                    selectedModel = it.trim().takeIf { value -> value.isNotEmpty() }
+                    settings.saveLlmModel(it)
+                },
+                label = { Text("Модель вручную (если /models недоступен)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        modelError?.let { error ->
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+        }
+        val resolved = settings.llmSettings()
         Text(
-            text = "HUGIN",
-            style = MaterialTheme.typography.headlineMedium,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 4.sp,
-        )
-        Text(
-            text = "Триггер и аудиоустройства",
-            style = MaterialTheme.typography.bodyMedium,
+            text = if (resolved != null) {
+                "Готово: " + resolved.model + " · " + resolved.baseUrl
+            } else if (selectedModel == null) {
+                "Выберите модель, чтобы включить голосовой цикл. Без LLM сессия только записывает звук."
+            } else {
+                "Укажите Base URL и API-ключ, чтобы включить голосовой цикл."
+            },
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         Spacer(Modifier.height(8.dp))
-        SectionTitle("ГОЛОСОВАЯ СЕССИЯ")
-        SessionSection(
-            state = sessionState,
-            inAppEnabled = triggers.isEnabled(TriggerType.IN_APP_BUTTON),
-            onStart = { onStartSession(VoiceTrigger.IN_APP_BUTTON) },
-            onStop = onStopSession,
-        )
+        SectionTitle("MCP-ПЛАГИНЫ")
+        DeviceHint("Плагины можно устанавливать и отключать. Инструменты включённых плагинов подключаются к агенту при старте голосовой сессии. Для сервера на компьютере используйте adb reverse или LAN-адрес.")
+        if (installedPlugins.isEmpty()) {
+            DeviceHint("Установленных MCP-плагинов пока нет — доступны только инструменты памяти Munin.")
+        }
+        installedPlugins.forEach { plugin ->
+            key(plugin.id) {
+                InstalledPluginCard(
+                    plugin = plugin,
+                    onToggle = { enabled ->
+                        installedPlugins = settings.setMcpPluginEnabled(plugin.id, enabled)
+                    },
+                    onUrlChange = { url ->
+                        installedPlugins = settings.updateMcpPlugin(plugin.copy(url = url))
+                    },
+                    onTokenChange = { token ->
+                        installedPlugins = settings.updateMcpPlugin(plugin.copy(authToken = token))
+                    },
+                    onRemove = {
+                        installedPlugins = settings.uninstallMcpPlugin(plugin.id)
+                    },
+                )
+            }
+        }
+        pluginCatalog.forEach { manifest ->
+            val installed = installedPlugins.any { it.id == manifest.id }
+            if (!installed) {
+                AvailablePluginCard(
+                    manifest = manifest,
+                    onInstall = { installedPlugins = settings.installMcpPlugin(manifest) },
+                )
+            }
+        }
 
-        Spacer(Modifier.height(8.dp))
-        SectionTitle("LLM И MCP")
-        DeviceHint("Без базового URL и модели голосовая сессия работает в режиме записи. При настроенном LLM выполняется сквозной цикл: речь → STT → LLM → инструменты MCP → озвучка.")
+        SectionTitle("СВОЙ MCP-ПЛАГИН")
+        DeviceHint("Дополнить набор: укажите Streamable HTTP URL сервера MCP и неймспейс инструментов.")
         OutlinedTextField(
-            value = llmBaseUrl,
-            onValueChange = { llmBaseUrl = it },
-            label = { Text("Base URL (OpenAI-совместимый)") },
-            placeholder = { Text("http://127.0.0.1:8080/v1") },
+            value = customName,
+            onValueChange = { customName = it },
+            label = { Text("Название") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
-            value = llmModel,
-            onValueChange = { llmModel = it },
-            label = { Text("Модель") },
+            value = customNamespace,
+            onValueChange = { customNamespace = it },
+            label = { Text("Неймспейс инструментов") },
+            placeholder = { Text("например, papers") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
-            value = llmApiKey,
-            onValueChange = { llmApiKey = it },
-            label = { Text("API-ключ (необязательно)") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = mcpUrl,
-            onValueChange = { mcpUrl = it },
-            label = { Text("MCP-сервер (Streamable HTTP URL)") },
-            placeholder = { Text("http://127.0.0.1:8765/mcp") },
+            value = customUrl,
+            onValueChange = { customUrl = it },
+            label = { Text("URL MCP (Streamable HTTP)") },
+            placeholder = { Text("http://host:8765/mcp") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
-            value = mcpNamespace,
-            onValueChange = { mcpNamespace = it },
-            label = { Text("Пространство имён инструментов MCP") },
-            placeholder = { Text("arxiv") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = mcpToken,
-            onValueChange = { mcpToken = it },
-            label = { Text("Токен MCP (необязательно)") },
+            value = customToken,
+            onValueChange = { customToken = it },
+            label = { Text("Токен (необязательно)") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
             onClick = {
-                val baseUrl = llmBaseUrl.trim()
-                val model = llmModel.trim()
-                settings.saveLlmSettings(
-                    if (baseUrl.isEmpty() || model.isEmpty()) {
-                        null
-                    } else {
-                        LlmSettings(baseUrl = baseUrl, model = model, apiKey = llmApiKey.trim())
-                    },
+                val plugin = InstalledMcpPlugin(
+                    id = "custom-" + UUID.randomUUID().toString().take(8),
+                    name = customName.trim(),
+                    description = "Пользовательский MCP-сервер",
+                    namespace = customNamespace.trim(),
+                    url = customUrl.trim(),
+                    authToken = customToken.trim(),
+                    enabled = true,
+                    requiresToken = true,
                 )
-                val mcp = mcpUrl.trim()
-                settings.saveMcpServerSettings(
-                    if (mcp.isEmpty()) {
-                        null
-                    } else {
-                        McpServerSettings(
-                            namespace = mcpNamespace.trim().ifEmpty { "arxiv" },
-                            url = mcp,
-                            authToken = mcpToken.trim(),
-                        )
-                    },
-                )
-                savedNotice = if (baseUrl.isEmpty() || model.isEmpty()) {
-                    "Сохранено: режим записи (LLM не настроен)"
-                } else {
-                    "Сохранено: LLM и MCP настроены"
-                }
+                installedPlugins = settings.updateMcpPlugin(plugin)
+                customName = ""
+                customNamespace = ""
+                customUrl = ""
+                customToken = ""
             },
+            enabled = customName.isNotBlank() && customNamespace.isNotBlank() && customUrl.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
         ) {
-            Text("Сохранить настройки LLM и MCP")
-        }
-        savedNotice?.let { notice ->
-            Text(
-                text = notice,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("Установить MCP-плагин")
         }
 
         Spacer(Modifier.height(8.dp))
-        SectionTitle("ТРИГГЕР")
-
+        SectionTitle("ТРИГГЕРЫ")
         val lastEnabled = triggers.enabled.size == 1
         TriggerRow(
             title = "Кнопка в приложении",
@@ -285,6 +564,99 @@ fun SettingsScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun InstalledPluginCard(
+    plugin: InstalledMcpPlugin,
+    onToggle: (Boolean) -> Unit,
+    onUrlChange: (String) -> Unit,
+    onTokenChange: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = plugin.name, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = "Неймспейс: " + plugin.namespace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = plugin.enabled, onCheckedChange = onToggle)
+        }
+        if (plugin.description.isNotBlank()) {
+            Text(
+                text = plugin.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedTextField(
+            value = plugin.url,
+            onValueChange = onUrlChange,
+            label = { Text("URL MCP (Streamable HTTP)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (plugin.requiresToken || plugin.authToken.isNotBlank()) {
+            OutlinedTextField(
+                value = plugin.authToken,
+                onValueChange = onTokenChange,
+                label = { Text("Токен (необязательно)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            SecondaryButton(text = "Удалить плагин", onClick = onRemove)
+        }
+    }
+}
+
+@Composable
+private fun AvailablePluginCard(
+    manifest: McpPluginManifest,
+    onInstall: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = manifest.name, style = MaterialTheme.typography.bodyLarge)
+        if (manifest.description.isNotBlank()) {
+            Text(
+                text = manifest.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = "Неймспейс: " + manifest.namespace + " · по умолчанию " + manifest.url,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(
+            onClick = onInstall,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Установить")
+        }
     }
 }
 
@@ -353,7 +725,7 @@ private fun SecondaryButton(text: String, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
     )
 }
 
@@ -414,101 +786,6 @@ private fun DeviceRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun SessionSection(
-    state: VoiceSessionState,
-    inAppEnabled: Boolean,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (state.running) {
-            Text(text = "Сессия активна · " + state.phase.label, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                text = "Вход: " + (state.inputDeviceName ?: "Авто") +
-                    " · чанков по 300 мс: " + state.chunksCaptured +
-                    " · " + state.bytesCaptured + " Б",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = onStop,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
-            ) {
-                Text("Остановить")
-            }
-        } else {
-            Text(
-                text = "Захват звука с выбранного входа в фоновом сервисе.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = onStart,
-                enabled = inAppEnabled,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text("Запустить сессию")
-            }
-            if (!inAppEnabled) {
-                Text(
-                    text = "Включите триггер «Кнопка в приложении», чтобы запускать сессию с этого экрана.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        state.partialTranscript?.let { partial ->
-            Text(
-                text = "Распознаётся: " + partial,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        state.transcript?.let { transcript ->
-            Text(
-                text = "Вы: " + transcript,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        state.assistantText?.let { answer ->
-            Text(
-                text = "Hugin: " + answer,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        state.lastRecording?.let { saved ->
-            Text(
-                text = "Последняя запись: " + saved.fileName + " · " + saved.durationLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        state.error?.let { error ->
-            Text(
-                text = error,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-            )
         }
     }
 }

@@ -1,0 +1,10 @@
+[
+  {
+    "id": "arxiv",
+    "name": "arXiv",
+    "description": "Поиск и ранжирование статей arXiv, загрузка PDF. Требуется FastMCP-сервер mcp/arxiv (по умолчанию Streamable HTTP на порту 8765).",
+    "namespace": "arxiv",
+    "url": "http://127.0.0.1:8765/mcp",
+    "requiresToken": false
+  }
+]
