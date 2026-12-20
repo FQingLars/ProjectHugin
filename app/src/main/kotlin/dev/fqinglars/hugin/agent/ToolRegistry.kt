@@ -1,5 +1,6 @@
 package dev.fqinglars.hugin.agent
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 
 data class ToolSpec(
@@ -14,7 +15,7 @@ sealed interface ToolCallResult {
 }
 
 fun interface ToolHandler {
-    fun invoke(arguments: JsonObject): ToolCallResult
+    suspend fun invoke(arguments: JsonObject): ToolCallResult
 }
 
 class ToolRegistry {
@@ -35,11 +36,12 @@ class ToolRegistry {
     @Synchronized
     fun contains(name: String): Boolean = name in entries
 
-    @Synchronized
-    fun call(name: String, arguments: JsonObject): ToolCallResult {
-        val entry = entries[name] ?: return ToolCallResult.Failure("Unknown tool: " + name)
+    suspend fun call(name: String, arguments: JsonObject): ToolCallResult {
+        val entry = synchronized(entries) { entries[name] } ?: return ToolCallResult.Failure("Unknown tool: " + name)
         return try {
             entry.handler.invoke(arguments)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IllegalArgumentException) {
             ToolCallResult.Failure(e.message ?: "Invalid arguments")
         } catch (e: NoSuchElementException) {

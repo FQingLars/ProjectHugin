@@ -25,7 +25,7 @@
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
 - [x] Нативные движки T-One STT и Supertonic TTS (ONNX Runtime, Kotlin), проверены инструментальными тестами на Nothing Phone 4a.
 - [x] `VoiceInteractionService` + состояния сессии (`LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort) в `:app`.
-- [x] Агентное ядро Hugin в `:app` (чистый Kotlin): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry` + мост Munin, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator`, `MuninAgentMemory` (62 JVM-теста в `:app`).
+- [x] Агентное ядро Hugin в `:app` (чистый Kotlin): `SttEngine`, `TtsEngine`, `LlmClient`/`LlmRouter` (SSE), `ToolRegistry` + мосты Munin/MCP, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator`, `MuninAgentMemory`, `McpClient` (Streamable HTTP/SSE) (90 JVM-тестов в `:app`).
 - [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
 
 > Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована, покрыта JVM-тестами и проверена на эмуляторе Android 16 (API 36), включая перезапуск процесса.
@@ -48,13 +48,13 @@
 - [x] Транспорты stdio / Streamable HTTP / SSE, README с переменными окружения; живой smoke-тест arXiv API и PDF прошёл (HTTP 200, PDF скачан).
 - [ ] Проверка доступности из сети Беларуси на месте (в dev-окружении `export.arxiv.org` и `arxiv.org/pdf` доступны; сервер рассчитан на домашний узел/VPN).
 
-### Фаза 4 — Hugin: агентное ядро (62 JVM-теста в `:app`)
+### Фаза 4 — Hugin: агентное ядро (90 JVM-тестов в `:app`)
 - [x] Пакет `agent` в `:app` (чистый Kotlin, без Android API): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry`, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator` (стриминг текста, предложения → TTS, цикл LLM ↔ tool calls с лимитом итераций, обработка ошибок/невалидных аргументов, отмена, события `AgentEvent`).
 - [x] Мост `MemoryToolCatalog.registerIn(ToolRegistry)` — инструменты `munin.*` доступны агенту.
 - [x] `AgentOrchestrator` пишет ходы в `WorkingContextStore` и сохраняет итоги в Munin через `MuninAgentMemory` (по флагу `recordMemory`).
 - [x] Unit-тесты полного текстового цикла на фейках: фраза → `ContextAssembler` → `FakeLlmClient` → tool call → ответ по предложениям → TTS/рабочий контекст/память.
-- [ ] `LlmRouter` / реальный OpenAI-совместимый `LlmClient`: несколько провайдеров, SSE-стриминг, fallback, таймауты.
-- [ ] `McpClient`: JSON-RPC 2.0, `initialize`, `tools/list`, `tools/call`, Streamable HTTP/SSE, переподключение, неймспейсы инструментов.
+- [x] `LlmRouter` (OpenAI-совместимый `LlmClient`): SSE-стриминг текста и tool-call дельт, несколько провайдеров с fallback при ошибке до первого чанка, таймауты, сборка запроса с tools/tool_calls/tool_call_id; тесты на MockWebServer.
+- [x] `McpClient`: JSON-RPC 2.0 (`initialize` + `notifications/initialized`, `tools/list` с пагинацией, `tools/call`, ошибки), Streamable HTTP (JSON и SSE-ответы, `Mcp-Session-Id`) и legacy SSE-транспорт, переподключение с повтором только при транспортной ошибке, мост `registerTools` с неймспейсом (`arxiv.*`) в `ToolRegistry`; smoke-тест с реальным arXiv FastMCP-сервером по Streamable HTTP прошёл.
 
 ### Фаза 5 — Android-интеграция Hugin
 - [x] Кнопка запуска/остановки голосовой сессии на главном экране и обработка `EXTRA_START_VOICE_SESSION` из плитки (через запрос разрешений).
