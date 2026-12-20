@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="iconClip">
+      <rect width="512" height="512" rx="112" ry="112"/>
+    </clipPath>
+    <clipPath id="leftHalf">
+      <rect x="0" y="0" width="256" height="512"/>
+    </clipPath>
+    <clipPath id="rightHalf">
+      <rect x="256" y="0" width="512" height="512"/>
+    </clipPath>
+    <path id="headNeck" d="M 236 334
+      C 232 304, 234 268, 224 242
+      C 218 224, 210 208, 198 194
+      C 188 178, 176 164, 162 154
+      C 150 146, 132 148, 120 160
+      C 114 166, 108 174, 104 182
+      C 92 186, 80 196, 72 210
+      C 68 216, 72 224, 82 226
+      C 96 228, 114 226, 130 222
+      C 138 230, 144 240, 150 244
+      C 136 246, 134 256, 146 262
+      C 136 268, 138 278, 150 284
+      C 162 298, 178 312, 190 326
+      C 198 334, 208 340, 218 344
+      Z"/>
+    <path id="mouthLine" d="M 128 208 L 84 219"/>
+    <path id="browLine" d="M 142 170 C 152 166, 164 167, 174 173"/>
+    <path id="body" d="M 256 280
+      C 306 280, 338 312, 340 348
+      C 342 372, 322 392, 282 400
+      C 272 402, 264 404, 256 404
+      C 248 404, 240 402, 230 400
+      C 190 392, 170 372, 172 348
+      C 174 312, 206 280, 256 280 Z"/>
+    <path id="wingLine" d="M 188 326 C 204 348, 214 372, 216 396"/>
+    <path id="tailCenter" d="M 240 372
+      C 238 396, 240 414, 248 421
+      C 252 424, 260 424, 264 421
+      C 272 414, 274 396, 272 372 Z"/>
+    <path id="tailSide" d="M 220 364
+      C 206 384, 202 402, 210 414
+      C 212 418, 218 418, 222 414
+      C 232 400, 240 386, 243 372 Z"/>
+    <g id="bird">
+      <use href="#headNeck"/>
+      <use href="#headNeck" transform="translate(512 0) scale(-1 1)"/>
+      <use href="#body"/>
+      <use href="#tailCenter"/>
+      <use href="#tailSide"/>
+      <use href="#tailSide" transform="translate(512 0) scale(-1 1)"/>
+    </g>
+  </defs>
+  <g clip-path="url(#iconClip)">
+    <rect x="0" y="0" width="256" height="512" fill="#D4D4D4"/>
+    <rect x="256" y="0" width="256" height="512" fill="#000000"/>
+    <g transform="translate(0 -20)">
+      <g clip-path="url(#leftHalf)">
+        <use href="#bird" fill="#000000"/>
+        <use href="#mouthLine" fill="none" stroke="#D4D4D4" stroke-width="3.5" stroke-linecap="round"/>
+        <use href="#browLine" fill="none" stroke="#D4D4D4" stroke-width="3.5" stroke-linecap="round"/>
+        <use href="#wingLine" fill="none" stroke="#D4D4D4" stroke-width="4" stroke-linecap="round"/>
+        <circle cx="156" cy="184" r="6" fill="#D4D4D4"/>
+      </g>
+      <g clip-path="url(#rightHalf)">
+        <use href="#bird" fill="#B8B8B8"/>
+        <use href="#mouthLine" transform="translate(512 0) scale(-1 1)" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round"/>
+        <use href="#browLine" transform="translate(512 0) scale(-1 1)" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round"/>
+        <use href="#wingLine" transform="translate(512 0) scale(-1 1)" fill="none" stroke="#000000" stroke-width="4" stroke-linecap="round"/>
+        <circle cx="356" cy="184" r="6" fill="#000000"/>
+      </g>
+    </g>
+  </g>
+</svg>
