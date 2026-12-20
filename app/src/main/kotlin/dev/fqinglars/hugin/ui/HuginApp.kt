@@ -20,6 +20,7 @@ fun HuginApp(
     onStopSession: () -> Unit,
     onTestOutput: (Int?) -> Unit,
     onOpenAssistantSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
 ) {
     val sessionState by VoiceSessionBus.state.collectAsState()
     val history by SessionHistory.entries.collectAsState()
@@ -33,6 +34,7 @@ fun HuginApp(
             onBack = { showSettings = false },
             onTestOutput = onTestOutput,
             onOpenAssistantSettings = onOpenAssistantSettings,
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
         )
     } else {
         MainScreen(

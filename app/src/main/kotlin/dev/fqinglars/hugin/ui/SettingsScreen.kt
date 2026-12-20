@@ -67,6 +67,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onTestOutput: (Int?) -> Unit,
     onOpenAssistantSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var triggers by remember { mutableStateOf(settings.triggerSettings()) }
@@ -578,6 +579,11 @@ fun SettingsScreen(
         ) {
             Text("Установить MCP-плагин")
         }
+
+        Spacer(Modifier.height(8.dp))
+        SectionTitle("УПРАВЛЕНИЕ ТЕЛЕФОНОМ")
+        DeviceHint("Ассистент может выполнять команды через system.shell (mksh) и системные действия через system.control. Для тапов, свайпов, ввода текста и глобальных кнопок включите Hugin в «Специальных возможностях».")
+        SecondaryButton(text = "Открыть специальные возможности", onClick = onOpenAccessibilitySettings)
 
         Spacer(Modifier.height(8.dp))
         SectionTitle("ТРИГГЕРЫ")

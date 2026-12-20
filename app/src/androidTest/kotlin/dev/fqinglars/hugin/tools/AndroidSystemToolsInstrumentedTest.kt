@@ -5,10 +5,13 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.fqinglars.hugin.agent.ToolCallResult
 import dev.fqinglars.hugin.agent.ToolRegistry
+import dev.fqinglars.hugin.system.HuginAccessibilityService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -21,6 +24,7 @@ class AndroidSystemToolsInstrumentedTest {
         AndroidSystemTools(context).registerIn(registry)
 
         assertTrue(registry.contains("system.shell"))
+        assertTrue(registry.contains("system.control"))
         assertTrue(registry.contains("system.open_url"))
         assertTrue(registry.contains("system.open_app"))
         assertTrue(registry.contains("system.open_settings"))
@@ -33,5 +37,40 @@ class AndroidSystemToolsInstrumentedTest {
         val text = (result as ToolCallResult.Success).content
         assertTrue("Expected exit=0 in " + text, text.startsWith("exit=0"))
         assertTrue("Expected model property in " + text, text.contains("\n"))
+
+        val status = registry.call(
+            "system.control",
+            buildJsonObject { put("action", "status") },
+        )
+        assertTrue("Unexpected control status: " + status, status is ToolCallResult.Success)
+        val statusText = (status as ToolCallResult.Success).content
+        assertTrue("Expected accessibility status", statusText.contains("AccessibilityService"))
+
+        val badAction = registry.call(
+            "system.control",
+            buildJsonObject { put("action", "unknown_action") },
+        )
+        assertTrue("Expected failure for unknown action", badAction is ToolCallResult.Failure)
+    }
+
+    @Test
+    fun controlPerformsGlobalActionWhenAccessibilityEnabled() = runBlocking {
+        var connected = HuginAccessibilityService.isConnected
+        var waited = 0
+        while (!connected && waited < 2_000) {
+            delay(100)
+            waited += 100
+            connected = HuginAccessibilityService.isConnected
+        }
+        assumeTrue("Accessibility service is not enabled", connected)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = ToolRegistry()
+        AndroidSystemTools(context).registerIn(registry)
+        val result = registry.call(
+            "system.control",
+            buildJsonObject { put("action", "home") },
+        )
+        assertTrue("Expected success: " + result, result is ToolCallResult.Success)
     }
 }

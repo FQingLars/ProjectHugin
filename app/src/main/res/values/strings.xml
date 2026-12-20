@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Hugin</string>
+    <string name="accessibility_service_description">Управление интерфейсом телефона для Hugin: тапы, свайпы, кнопки «Домой/Назад» и ввод текста по голосовой команде.</string>
 </resources>

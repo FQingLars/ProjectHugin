@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
                         onStopSession = ::stopSession,
                         onTestOutput = ::playTestTone,
                         onOpenAssistantSettings = ::openAssistantSettings,
+                        onOpenAccessibilitySettings = ::openAccessibilitySettings,
                     )
                 }
             }
@@ -145,6 +146,17 @@ class MainActivity : ComponentActivity() {
         audioOutput?.stop()
         audioOutput = null
         super.onDestroy()
+    }
+
+    private fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            openAssistantSettings()
+        }
     }
 
     private fun openAssistantSettings() {
