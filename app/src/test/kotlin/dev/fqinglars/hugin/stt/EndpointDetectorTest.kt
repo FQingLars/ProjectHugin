@@ -15,8 +15,23 @@ class EndpointDetectorTest {
         }
 
     @Test
+    fun `defaults are tuned for longer natural pauses`() {
+        val config = EndpointConfig()
+        assertEquals(2_500L, config.silenceDurationMs)
+        assertEquals(60_000L, config.maxSpeechMs)
+        assertEquals(2, config.speechStartChunks)
+    }
+
+    @Test
     fun `silence after speech triggers endpoint`() {
-        val detector = EndpointDetector(EndpointConfig(minSpeechRms = 250.0, silenceDurationMs = 600, maxSpeechMs = 10_000))
+        val detector = EndpointDetector(
+            EndpointConfig(
+                minSpeechRms = 250.0,
+                speechStartChunks = 1,
+                silenceDurationMs = 600,
+                maxSpeechMs = 10_000,
+            ),
+        )
         val speech = chunk(1000)
         val silence = chunk(0)
 
@@ -27,6 +42,18 @@ class EndpointDetectorTest {
         assertTrue(signal is EndpointSignal.EndpointReached)
         assertEquals("silence", (signal as EndpointSignal.EndpointReached).reason)
         assertNull(detector.onChunk(silence, 300))
+    }
+
+    @Test
+    fun `single noisy chunk does not start speech by default`() {
+        val detector = EndpointDetector(EndpointConfig(minSpeechRms = 250.0))
+        val speech = chunk(2000)
+        val silence = chunk(0)
+        assertNull(detector.onChunk(speech, 300))
+        assertNull(detector.onChunk(silence, 300))
+        // Two consecutive speech chunks are required to enter speech state.
+        assertNull(detector.onChunk(speech, 300))
+        assertTrue(detector.onChunk(speech, 300) is EndpointSignal.SpeechStarted)
     }
 
     @Test
@@ -41,8 +68,15 @@ class EndpointDetectorTest {
     }
 
     @Test
-    fun `speech start is reported once and max duration ends turn`() {
-        val detector = EndpointDetector(EndpointConfig(minSpeechRms = 250.0, maxSpeechMs = 600, silenceDurationMs = 10_000))
+    fun `max duration ends turn`() {
+        val detector = EndpointDetector(
+            EndpointConfig(
+                minSpeechRms = 250.0,
+                speechStartChunks = 1,
+                maxSpeechMs = 600,
+                silenceDurationMs = 10_000,
+            ),
+        )
         val speech = chunk(2000)
         assertTrue(detector.onChunk(speech, 300) is EndpointSignal.SpeechStarted)
         val signal = detector.onChunk(speech, 300)

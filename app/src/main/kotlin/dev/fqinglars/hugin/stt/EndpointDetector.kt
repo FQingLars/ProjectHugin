@@ -5,12 +5,20 @@ import java.nio.ByteOrder
 import kotlin.math.sqrt
 
 data class EndpointConfig(
-    val minSpeechRms: Double = 250.0,
+    val minSpeechRms: Double = 300.0,
     val noiseMultiplier: Double = 2.5,
-    val silenceDurationMs: Long = 1_200L,
+    val speechStartChunks: Int = 2,
+    val silenceDurationMs: Long = 2_500L,
     val initialSilenceTimeoutMs: Long = 10_000L,
-    val maxSpeechMs: Long = 20_000L,
-)
+    val maxSpeechMs: Long = 60_000L,
+) {
+    init {
+        require(speechStartChunks >= 1) { "speechStartChunks must be at least 1" }
+        require(silenceDurationMs > 0) { "silenceDurationMs must be positive" }
+        require(initialSilenceTimeoutMs > 0) { "initialSilenceTimeoutMs must be positive" }
+        require(maxSpeechMs > 0) { "maxSpeechMs must be positive" }
+    }
+}
 
 sealed interface EndpointSignal {
     data object SpeechStarted : EndpointSignal
@@ -22,6 +30,7 @@ class EndpointDetector(private val config: EndpointConfig = EndpointConfig()) {
     private var speechMs = 0L
     private var silenceMs = 0L
     private var speechStarted = false
+    private var speechCandidateChunks = 0
     private var finished = false
     private var noiseFloor = 0.0
 
@@ -34,16 +43,21 @@ class EndpointDetector(private val config: EndpointConfig = EndpointConfig()) {
 
         if (!speechStarted) {
             if (isSpeech) {
-                speechStarted = true
-                speechMs = durationMs
-                silenceMs = 0L
-                if (speechMs >= config.maxSpeechMs) {
-                    finished = true
-                    return EndpointSignal.EndpointReached("max_duration")
+                speechCandidateChunks++
+                if (speechCandidateChunks >= config.speechStartChunks) {
+                    speechStarted = true
+                    speechMs = durationMs * speechCandidateChunks
+                    silenceMs = 0L
+                    if (speechMs >= config.maxSpeechMs) {
+                        finished = true
+                        return EndpointSignal.EndpointReached("max_duration")
+                    }
+                    return EndpointSignal.SpeechStarted
                 }
-                return EndpointSignal.SpeechStarted
+            } else {
+                speechCandidateChunks = 0
             }
-            if (rms < config.minSpeechRms) {
+            if (!isSpeech && rms < config.minSpeechRms) {
                 noiseFloor = if (noiseFloor == 0.0) rms else noiseFloor * 0.9 + rms * 0.1
             }
             if (elapsedMs >= config.initialSilenceTimeoutMs) {

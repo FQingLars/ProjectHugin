@@ -21,7 +21,7 @@
   - [x] список подключённых устройств ввода и вывода звука через `AudioManager`, обновление по `AudioDeviceCallback`;
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
-- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, многоцикловый голосовой pipeline и текстовая история сессий без сохранения WAV (111 JVM-тестов в `:app`).
+- [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, многоцикловый голосовой pipeline и текстовая история сессий без сохранения WAV (116 JVM-тестов в `:app`).
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
 - [x] Нативные движки T-One STT и Supertonic TTS (ONNX Runtime, Kotlin), проверены инструментальными тестами на Nothing Phone 4a.
 - [x] `VoiceInteractionService` + состояния сессии (`LISTENING/THINKING/SPEAKING/FOLLOW_UP`, abort) в `:app`.
@@ -75,16 +75,19 @@
 - [x] Настройки LLM: каталог из 18 провайдеров (OpenCode Zen/Go, OpenRouter, Z.ai, DeepSeek, Qwen, Groq, Mistral, Together, Fireworks, Cerebras, xAI, OpenAI, Moonshot, SiliconFlow, Ollama, LM Studio и свой OpenAI-совместимый), выбор провайдера и модели из выпадающего списка, загрузка моделей из `/models` (`ModelCatalogClient`), API-ключ отдельно для каждого провайдера, поиск по моделям; сохранение в `SharedPreferences`.
 - [x] Настройки MCP как устанавливаемых плагинов: каталог манифестов `assets/mcp-plugins.json` (arXiv), установка/удаление/включение, редактирование URL и токена, добавление своего MCP-плагина; `VoiceSessionService` подключает все включённые плагины.
 - [ ] Перенести API-ключи и токены MCP в `EncryptedSharedPreferences`, добавить проверку конфигурации (ping LLM/MCP) при старте.
-- [ ] Локальные Android-инструменты: AccessibilityService (UI-дерево/тапы/скролл/ввод), NotificationListenerService, Intents/MediaSession/AudioManager.
+- [x] Локальные системные инструменты `AndroidSystemTools`: `system.shell` (mksh `/system/bin/sh` от UID приложения, лимит вывода и таймаут), `system.open_url`, `system.open_app`, `system.open_settings`; зарегистрированы в сессии вместе с `munin.*` и MCP.
+- [ ] Локальные Android-инструменты: AccessibilityService (UI-дерево/тапы/скролл/ввод), NotificationListenerService, MediaSession/AudioManager (shell-команды `input`/`am` могут быть ограничены UID приложения).
 - [ ] Разрешения и онбординг: микрофон, уведомления, роль ассистента, доступность, `POST_NOTIFICATIONS`.
 
 ### Фаза 6 — нативные движки и устройство (частично готово)
 - [x] T-One STT через ONNX Runtime за `SttEngine` (`TOneSttEngine`, `Pcm16To8kDownsampler`, greedy CTC, `TOneLogprobSplitter`, чанки 300 мс / 8 кГц, float16-state). На Nothing Phone 4a: 2.93 с русской речи распознаны за 544 мс; инструментальный тест с ассетом `tone_sample_ru.wav`.
 - [x] Supertonic TTS за `TtsEngine` (`SupertonicTtsEngine`, нормализатор/чанкование текста, 4 ONNX-модели, стиль M1, 44.1 кГц PCM16). На телефоне: 2.77 с речи синтезированы за 1556 мс, RMS 1450.
+- [x] Воспроизведение TTS вынесено в отдельную очередь (`speechQueue` + `playbackJob` в `VoiceSessionService`): синтез/стриминг следующей фразы идёт параллельно с проигрыванием предыдущей, перед новым циклом прослушивания очередь дренируется барьером.
+- [ ] Более лёгкий и быстрый TTS для русского: Piper VITS `ru_RU-*-medium` (~63 МБ ONNX, 22.05 кГц, espeak-ng) через sherpa-onnx/Piper runtime; Phonon-13.3m-en не подходит (только английский, CC-BY-NC-4.0), Phonon-40m-multilingual без русского.
 - [x] Модели не коммитятся в git: загружаются через `scripts/push_models.sh` в `filesDir/models/...` (T-One 138 МБ, Supertonic 380 МБ); `ModelLocator` ищет их во внешнем/внутреннем хранилище.
 - [x] `LatencyTracker` (чистый Kotlin) + замеры времени STT/TTS в инструментальных тестах; разблокировка `TtsConfig.sampleRate`/44.1 кГц для `AudioTrack`.
 - [ ] Локальная модель эмбеддингов для `EmbeddingProvider` (выбрать модель по размеру/качеству, ONNX Runtime + токенизатор).
-- [x] `EndpointDetector` (RMS VAD/endpointing: старт речи, тишина 1.2 с, таймаут начальной тишины, максимум длины) подключён в `VoiceSessionService`.
+- [x] `EndpointDetector` (RMS VAD/endpointing: подтверждение речи 2 чанками, тишина 2.5 с, таймаут начальной тишины 10 с, максимум фразы 60 с) подключён в `VoiceSessionService`.
 - [ ] КенЛМ/beam-search декодер T-One (сейчас greedy CTC; `kenlm.bin` не подключён).
 - [x] Интеграция `TOneSttEngine` и `SupertonicTtsEngine` в `VoiceSessionService`/`AgentOrchestrator` (полный голосовой цикл).
 - [ ] Профилирование и ручная проверка полного голосового цикла на Nothing OS (STT partial, первый токен LLM, первый звук TTS).

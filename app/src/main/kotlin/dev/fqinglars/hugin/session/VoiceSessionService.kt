@@ -44,8 +44,10 @@ import dev.fqinglars.hugin.settings.SharedPreferencesSettingsStorage
 import dev.fqinglars.hugin.stt.EndpointDetector
 import dev.fqinglars.hugin.stt.EndpointSignal
 import dev.fqinglars.hugin.stt.TOneSttEngine
+import dev.fqinglars.hugin.tools.AndroidSystemTools
 import dev.fqinglars.hugin.tts.SupertonicTtsEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +63,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.coroutines.resume
+
+private sealed interface PlaybackMessage {
+    data class Audio(val pcm: ByteArray, val sampleRate: Int) : PlaybackMessage
+    data class Barrier(val done: CompletableDeferred<Unit>) : PlaybackMessage
+}
 
 class VoiceSessionService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -84,6 +91,8 @@ class VoiceSessionService : Service() {
     private var sessionRegistry: ToolRegistry? = null
     private var sttJob: Job? = null
     private var turnJob: Job? = null
+    private var speechQueue: Channel<PlaybackMessage>? = null
+    private var playbackJob: Job? = null
     private val mcpClients = ArrayList<McpClient>()
     @Volatile
     private var activeAudioOutput: AndroidAudioOutput? = null
@@ -151,6 +160,7 @@ class VoiceSessionService : Service() {
         sessionId = UUID.randomUUID().toString()
         sessionStartedAtMs = System.currentTimeMillis()
         VoiceSessionBus.start(trigger, deviceName)
+        startPlaybackWorker()
         val error = startListening()
         if (error != null) {
             failAndStop(error)
@@ -189,6 +199,29 @@ class VoiceSessionService : Service() {
         updateNotification(if (sessionTurns.isEmpty()) "Слушаю…" else "Слушаю продолжение…")
         startSttCollection()
         return null
+    }
+
+    private fun startPlaybackWorker() {
+        val queue = Channel<PlaybackMessage>(Channel.UNLIMITED)
+        speechQueue = queue
+        playbackJob = serviceScope.launch(Dispatchers.Main.immediate) {
+            try {
+                for (message in queue) {
+                    when (message) {
+                        is PlaybackMessage.Audio -> {
+                            val error = playPcm(message.pcm, message.sampleRate, settings.preferredOutputDeviceId())
+                            if (error != null) {
+                                finishSession(error = "Ошибка воспроизведения: " + error)
+                                return@launch
+                            }
+                        }
+                        is PlaybackMessage.Barrier -> message.done.complete(Unit)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
     }
 
     private fun startSttCollection() {
@@ -281,7 +314,6 @@ class VoiceSessionService : Service() {
         if (VoiceSessionBus.state.value.phase != VoiceSessionPhase.LISTENING) return
         VoiceSessionBus.transitionTo(VoiceSessionPhase.THINKING)
         updateNotification("Думаю…")
-        val outputDevice = settings.preferredOutputDeviceId()
         turnJob = serviceScope.launch(Dispatchers.Default) {
             var finished = false
             try {
@@ -325,12 +357,23 @@ class VoiceSessionService : Service() {
                                 VoiceSessionBus.transitionTo(VoiceSessionPhase.SPEAKING)
                                 updateNotification("Говорю…")
                             }
-                            val playbackError = playPcm(event.pcm, event.sampleRate, outputDevice)
-                            if (playbackError != null) throw IllegalStateException("Ошибка воспроизведения: " + playbackError)
+                            val queue = speechQueue
+                            if (queue != null) {
+                                queue.trySend(PlaybackMessage.Audio(event.pcm, event.sampleRate))
+                            } else {
+                                val playbackError = playPcm(event.pcm, event.sampleRate, settings.preferredOutputDeviceId())
+                                if (playbackError != null) throw IllegalStateException("Ошибка воспроизведения: " + playbackError)
+                            }
                         }
                         is AgentEvent.Completed -> {
                             finished = true
                             VoiceSessionBus.updateAssistantText(event.text)
+                            val barrier = CompletableDeferred<Unit>()
+                            val queued = speechQueue?.trySend(PlaybackMessage.Barrier(barrier))
+                            if (queued == null || queued.isFailure) {
+                                barrier.complete(Unit)
+                            }
+                            barrier.await()
                             withContext(Dispatchers.Main.immediate) {
                                 if (!sessionFinalized) {
                                     sessionTurns += SessionTurn(
@@ -368,6 +411,7 @@ class VoiceSessionService : Service() {
         sessionRegistry?.let { return it }
         val registry = ToolRegistry()
         appRuntime.memoryToolCatalog.registerIn(registry)
+        AndroidSystemTools(applicationContext).registerIn(registry)
         for (plugin in settings.enabledMcpPlugins()) {
             val headers = if (plugin.authToken.isNotBlank()) {
                 mapOf("Authorization" to "Bearer " + plugin.authToken)
@@ -392,18 +436,22 @@ class VoiceSessionService : Service() {
     private suspend fun playPcm(pcm: ByteArray, sampleRate: Int, outputDeviceId: Int?): String? {
         val output = AndroidAudioOutput(applicationContext, outputDeviceId)
         activeAudioOutput = output
-        return suspendCancellableCoroutine { continuation ->
-            val error = output.play(pcm, sampleRate, object : AudioOutput.Listener {
-                override fun onComplete() {
-                    if (continuation.isActive) continuation.resume(null)
-                }
+        return try {
+            suspendCancellableCoroutine { continuation ->
+                val error = output.play(pcm, sampleRate, object : AudioOutput.Listener {
+                    override fun onComplete() {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
 
-                override fun onError(message: String) {
-                    if (continuation.isActive) continuation.resume(message)
-                }
-            })
-            if (error != null && continuation.isActive) continuation.resume(error)
-            continuation.invokeOnCancellation { output.stop() }
+                    override fun onError(message: String) {
+                        if (continuation.isActive) continuation.resume(message)
+                    }
+                })
+                if (error != null && continuation.isActive) continuation.resume(error)
+                continuation.invokeOnCancellation { output.stop() }
+            }
+        } finally {
+            if (activeAudioOutput === output) activeAudioOutput = null
         }
     }
 
@@ -492,6 +540,10 @@ class VoiceSessionService : Service() {
         }
         activeAudioOutput?.stop()
         activeAudioOutput = null
+        runCatching { speechQueue?.close() }
+        speechQueue = null
+        playbackJob?.cancel()
+        playbackJob = null
         synchronized(mcpClients) {
             mcpClients.forEach { runCatching { it.close() } }
             mcpClients.clear()
