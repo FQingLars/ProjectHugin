@@ -23,6 +23,7 @@
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
 - [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (39 JVM-тестов в `:app`).
 - [x] arXiv MCP-сервер (`mcp/arxiv/`, Python/FastMCP): `fetch_and_rank` + `download_pdf`, 24 pytest-теста.
+- [x] Агентное ядро Hugin в `:app` (чистый Kotlin): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry` + мост Munin, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator`, `MuninAgentMemory` (62 JVM-теста в `:app`).
 - [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
 
 > Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована, покрыта JVM-тестами и проверена на эмуляторе Android 16 (API 36), включая перезапуск процесса.
@@ -45,14 +46,13 @@
 - [x] Транспорты stdio / Streamable HTTP / SSE, README с переменными окружения; живой smoke-тест arXiv API и PDF прошёл (HTTP 200, PDF скачан).
 - [ ] Проверка доступности из сети Беларуси на месте (в dev-окружении `export.arxiv.org` и `arxiv.org/pdf` доступны; сервер рассчитан на домашний узел/VPN).
 
-### Фаза 4 — Hugin: интерфейсы и агентный цикл без Android
-- [ ] Пакет `agent`/`core` в `:app` (чистый Kotlin, без Android API):
-  - [ ] `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry`, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator` (цикл LLM ↔ tool calls с лимитом итераций и отменой);
-  - [ ] `LlmRouter`: несколько OpenAI-совместимых провайдеров, SSE-стриминг, fallback, таймауты;
-  - [ ] `McpClient`: JSON-RPC 2.0, `initialize`, `tools/list`, `tools/call`, Streamable HTTP/SSE, переподключение, неймспейсы инструментов;
-  - [ ] мост `MemoryToolCatalog` в `ToolRegistry`;
-  - [ ] unit-тесты полного текстового цикла на фейках: фраза → `ContextAssembler` → mock SSE LLM → tool call → ответ по предложениям.
-- [ ] `AgentOrchestrator` пишет ходы в `WorkingContextStore` и сохраняет итоги в Munin по политике.
+### Фаза 4 — Hugin: агентное ядро (62 JVM-теста в `:app`)
+- [x] Пакет `agent` в `:app` (чистый Kotlin, без Android API): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry`, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator` (стриминг текста, предложения → TTS, цикл LLM ↔ tool calls с лимитом итераций, обработка ошибок/невалидных аргументов, отмена, события `AgentEvent`).
+- [x] Мост `MemoryToolCatalog.registerIn(ToolRegistry)` — инструменты `munin.*` доступны агенту.
+- [x] `AgentOrchestrator` пишет ходы в `WorkingContextStore` и сохраняет итоги в Munin через `MuninAgentMemory` (по флагу `recordMemory`).
+- [x] Unit-тесты полного текстового цикла на фейках: фраза → `ContextAssembler` → `FakeLlmClient` → tool call → ответ по предложениям → TTS/рабочий контекст/память.
+- [ ] `LlmRouter` / реальный OpenAI-совместимый `LlmClient`: несколько провайдеров, SSE-стриминг, fallback, таймауты.
+- [ ] `McpClient`: JSON-RPC 2.0, `initialize`, `tools/list`, `tools/call`, Streamable HTTP/SSE, переподключение, неймспейсы инструментов.
 
 ### Фаза 5 — Android-интеграция Hugin
 - [x] Кнопка запуска/остановки голосовой сессии на главном экране и обработка `EXTRA_START_VOICE_SESSION` из плитки (через запрос разрешений).
