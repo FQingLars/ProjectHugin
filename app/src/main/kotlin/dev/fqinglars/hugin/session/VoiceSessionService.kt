@@ -25,6 +25,7 @@ import dev.fqinglars.hugin.agent.PromptBuilder
 import dev.fqinglars.hugin.agent.SttConfig
 import dev.fqinglars.hugin.agent.SttEvent
 import dev.fqinglars.hugin.agent.ToolRegistry
+import dev.fqinglars.hugin.agent.TtsEngine
 import dev.fqinglars.hugin.agent.registerIn
 import dev.fqinglars.hugin.audio.AndroidAudioCapture
 import dev.fqinglars.hugin.audio.AndroidAudioDeviceSource
@@ -41,11 +42,14 @@ import dev.fqinglars.hugin.models.ModelLocator
 import dev.fqinglars.hugin.runtime.HuginRuntime
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.SharedPreferencesSettingsStorage
+import dev.fqinglars.hugin.settings.TtsEngineKind
 import dev.fqinglars.hugin.stt.EndpointDetector
 import dev.fqinglars.hugin.stt.EndpointSignal
 import dev.fqinglars.hugin.stt.TOneSttEngine
 import dev.fqinglars.hugin.tools.AndroidSystemTools
+import dev.fqinglars.hugin.tts.PiperTtsEngine
 import dev.fqinglars.hugin.tts.SupertonicTtsEngine
+import java.io.Closeable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -86,7 +90,7 @@ class VoiceSessionService : Service() {
     private var audioChannel: Channel<ByteArray>? = null
     private var endpointDetector: EndpointDetector? = null
     private var sttEngine: TOneSttEngine? = null
-    private var ttsEngine: SupertonicTtsEngine? = null
+    private var ttsEngine: TtsEngine? = null
     private var runtime: HuginRuntime? = null
     private var sessionRegistry: ToolRegistry? = null
     private var sttJob: Job? = null
@@ -460,8 +464,47 @@ class VoiceSessionService : Service() {
         return HuginRuntime(this).also { runtime = it }
     }
 
-    private fun getOrCreateTts(): SupertonicTtsEngine? {
+    private fun getOrCreateTts(): TtsEngine? {
         ttsEngine?.let { return it }
+        val kind = settings.ttsEngineKind()
+        if (kind != TtsEngineKind.SUPERTONIC) {
+            val piper = createPiperTts()
+            if (piper != null) {
+                ttsEngine = piper
+                return piper
+            }
+            if (kind == TtsEngineKind.PIPER) {
+                Log.w(TAG, "Piper недоступен, используется Supertonic")
+            }
+        }
+        val supertonic = createSupertonicTts()
+        if (supertonic != null) {
+            ttsEngine = supertonic
+            return supertonic
+        }
+        Log.w(TAG, "No TTS engine available")
+        return null
+    }
+
+    private fun createPiperTts(): PiperTtsEngine? {
+        val voice = settings.piperVoice()
+        val files = ModelLocator.piperModel(this, voice)
+        if (!files.isAvailable) {
+            Log.w(TAG, "Piper model not found: " + files.model.absolutePath)
+            return null
+        }
+        return try {
+            PiperTtsEngine(files).also { Log.i(TAG, "Using Piper TTS voice " + voice) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to initialize Piper TTS: " + (e.message ?: e::class.simpleName))
+            null
+        } catch (e: LinkageError) {
+            Log.w(TAG, "Piper native library failed: " + (e.message ?: e::class.simpleName))
+            null
+        }
+    }
+
+    private fun createSupertonicTts(): SupertonicTtsEngine? {
         val dir = ModelLocator.supertonicOnnxDir(this)
         val style = ModelLocator.supertonicVoiceStyle(this, "M1")
         if (!File(dir, "tts.json").isFile || !style.isFile) {
@@ -469,9 +512,9 @@ class VoiceSessionService : Service() {
             return null
         }
         return try {
-            SupertonicTtsEngine(dir, style).also { ttsEngine = it }
+            SupertonicTtsEngine(dir, style).also { Log.i(TAG, "Using Supertonic TTS") }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to initialize TTS: " + (e.message ?: e::class.simpleName))
+            Log.w(TAG, "Failed to initialize Supertonic TTS: " + (e.message ?: e::class.simpleName))
             null
         }
     }
@@ -616,7 +659,7 @@ class VoiceSessionService : Service() {
         serviceScope.cancel()
         sttEngine?.let { runCatching { it.close() } }
         sttEngine = null
-        ttsEngine?.let { runCatching { it.close() } }
+        (ttsEngine as? Closeable)?.let { runCatching { it.close() } }
         ttsEngine = null
         runtime?.let { runCatching { it.close() } }
         runtime = null

@@ -3,7 +3,36 @@ package dev.fqinglars.hugin.models
 import android.content.Context
 import java.io.File
 
+data class PiperModelFiles(
+    val voiceId: String,
+    val model: File,
+    val tokens: File,
+    val dataDir: File,
+) {
+    val isAvailable: Boolean
+        get() = model.isFile && tokens.isFile && File(dataDir, "phondata").isFile
+}
+
 object ModelLocator {
+    const val DEFAULT_PIPER_VOICE = "ru_RU-irina-medium"
+
+    fun piperModel(context: Context, voiceId: String = DEFAULT_PIPER_VOICE): PiperModelFiles {
+        val roots = listOfNotNull(
+            context.getExternalFilesDir(null)?.let { File(it, "models/piper") },
+            File(context.filesDir, "models/piper"),
+        )
+        val candidates = roots.map { root ->
+            val dir = File(root, voiceId)
+            PiperModelFiles(
+                voiceId = voiceId,
+                model = File(dir, voiceId + ".onnx"),
+                tokens = File(dir, "tokens.txt"),
+                dataDir = File(dir, "espeak-ng-data"),
+            )
+        }
+        return candidates.firstOrNull { it.isAvailable } ?: candidates.last()
+    }
+
     fun tOneModel(context: Context): File {
         val candidates = listOf(
             context.getExternalFilesDir(null)?.let { File(it, "models/t-one/tone_model.onnx") },

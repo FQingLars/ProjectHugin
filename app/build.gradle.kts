@@ -45,6 +45,7 @@ android {
             it.useJUnitPlatform()
         }
     }
+
 }
 
 dependencies {
@@ -58,6 +59,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.onnxruntime.android)
     implementation(libs.okhttp)
+    implementation(files("libs/sherpa-onnx-static.aar"))
 
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

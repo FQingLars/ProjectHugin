@@ -53,8 +53,10 @@ import dev.fqinglars.hugin.llm.ModelOption
 import dev.fqinglars.hugin.mcp.InstalledMcpPlugin
 import dev.fqinglars.hugin.mcp.McpPluginCatalog
 import dev.fqinglars.hugin.mcp.McpPluginManifest
+import dev.fqinglars.hugin.models.ModelLocator
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.TriggerType
+import dev.fqinglars.hugin.settings.TtsEngineKind
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -94,6 +96,16 @@ fun SettingsScreen(
     var modelQuery by remember { mutableStateOf("") }
     var providerExpanded by remember { mutableStateOf(false) }
     var modelExpanded by remember { mutableStateOf(false) }
+    var ttsKind by remember { mutableStateOf(settings.ttsEngineKind()) }
+    var piperVoice by remember { mutableStateOf(settings.piperVoice()) }
+    var ttsVoiceExpanded by remember { mutableStateOf(false) }
+    val piperVoices = remember {
+        listOf(
+            "ru_RU-irina-medium" to "Ирина (женский)",
+            "ru_RU-dmitri-medium" to "Дмитрий (мужской)",
+        )
+    }
+    val piperFiles = remember(piperVoice) { ModelLocator.piperModel(context, piperVoice) }
     val modelClient = remember { ModelCatalogClient() }
     val scope = rememberCoroutineScope()
 
@@ -416,6 +428,63 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Spacer(Modifier.height(8.dp))
+        SectionTitle("ОЗВУЧКА (TTS)")
+        DeviceHint("Piper — лёгкий быстрый русский голос (модель ~63 МБ, 22 кГц). Supertonic — запасной вариант (380 МБ).")
+        TtsEngineKind.entries.forEach { kind ->
+            DeviceRow(
+                title = kind.label,
+                subtitle = "",
+                selected = ttsKind == kind,
+                onClick = {
+                    ttsKind = kind
+                    settings.saveTtsEngineKind(kind)
+                },
+            )
+        }
+        if (ttsKind != TtsEngineKind.SUPERTONIC) {
+            val selectedVoiceLabel = piperVoices.firstOrNull { it.first == piperVoice }?.second ?: piperVoice
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { ttsVoiceExpanded = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Голос Piper",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(text = selectedVoiceLabel, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    Text("▾", style = MaterialTheme.typography.bodyLarge)
+                }
+                DropdownMenu(
+                    expanded = ttsVoiceExpanded,
+                    onDismissRequest = { ttsVoiceExpanded = false },
+                ) {
+                    piperVoices.forEach { (id, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                piperVoice = id
+                                settings.savePiperVoice(id)
+                                ttsVoiceExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+            DeviceHint(
+                if (piperFiles.isAvailable) {
+                    "Модель Piper найдена: " + piperFiles.model.name
+                } else {
+                    "Модель Piper не найдена (" + piperFiles.model.absolutePath + ") — будет использован Supertonic, пока модель не загружена."
+                },
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
         SectionTitle("MCP-ПЛАГИНЫ")

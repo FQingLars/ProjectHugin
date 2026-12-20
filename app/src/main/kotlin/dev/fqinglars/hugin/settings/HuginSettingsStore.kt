@@ -13,6 +13,12 @@ data class LlmSettings(
     val providerId: String = "",
 )
 
+enum class TtsEngineKind(val storageKey: String, val label: String) {
+    AUTO("auto", "Авто (Piper → Supertonic)"),
+    PIPER("piper", "Piper (быстрый)"),
+    SUPERTONIC("supertonic", "Supertonic"),
+}
+
 class HuginSettingsStore(private val storage: SettingsStorage) {
     fun triggerSettings(): TriggerSettings =
         TriggerSettings.fromStorage(storage.getStringSet(KEY_TRIGGERS))
@@ -37,6 +43,22 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
 
     fun setPreferredOutputDeviceId(id: Int?) {
         storage.putInt(KEY_OUTPUT_DEVICE, id)
+    }
+
+    fun ttsEngineKind(): TtsEngineKind =
+        TtsEngineKind.entries.firstOrNull { it.storageKey == storage.getString(KEY_TTS_ENGINE) }
+            ?: TtsEngineKind.AUTO
+
+    fun saveTtsEngineKind(kind: TtsEngineKind) {
+        storage.putString(KEY_TTS_ENGINE, kind.storageKey)
+    }
+
+    fun piperVoice(): String =
+        storage.getString(KEY_PIPER_VOICE)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: dev.fqinglars.hugin.models.ModelLocator.DEFAULT_PIPER_VOICE
+
+    fun savePiperVoice(voiceId: String) {
+        storage.putString(KEY_PIPER_VOICE, voiceId.trim())
     }
 
     fun selectedProviderId(): String? =
@@ -151,6 +173,8 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
         private const val KEY_TRIGGERS = "triggers"
         private const val KEY_INPUT_DEVICE = "preferred_input_device_id"
         private const val KEY_OUTPUT_DEVICE = "preferred_output_device_id"
+        private const val KEY_TTS_ENGINE = "tts_engine"
+        private const val KEY_PIPER_VOICE = "piper_voice"
         private const val KEY_LLM_PROVIDER = "llm_provider"
         private const val KEY_LLM_MODEL = "llm_model"
         private const val KEY_LLM_CUSTOM_BASE_URL = "llm_custom_base_url"
