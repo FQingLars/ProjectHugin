@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="iconClip">
+      <rect width="512" height="512" rx="112" ry="112"/>
+    </clipPath>
+    <clipPath id="leftHalf">
+      <rect x="0" y="0" width="256" height="512"/>
+    </clipPath>
+    <clipPath id="rightHalf">
+      <rect x="256" y="0" width="512" height="512"/>
+    </clipPath>
+    <path id="ravenHalf" d="M 256 272
+      C 252 238, 240 200, 218 178
+      C 206 166, 186 164, 172 176
+      C 160 186, 150 198, 138 210
+      C 126 221, 112 230, 96 240
+      C 88 245, 89 256, 104 258
+      C 122 259, 138 253, 150 244
+      C 158 258, 168 276, 180 294
+      C 190 310, 200 330, 208 352
+      C 216 374, 224 392, 232 400
+      C 240 408, 248 410, 256 410
+      Z"/>
+  </defs>
+  <g clip-path="url(#iconClip)">
+    <rect x="0" y="0" width="256" height="512" fill="#D4D4D4"/>
+    <rect x="256" y="0" width="256" height="512" fill="#000000"/>
+    <g transform="translate(0 -24)">
+      <g clip-path="url(#leftHalf)" fill="#000000">
+        <use href="#ravenHalf"/>
+        <use href="#ravenHalf" transform="translate(512 0) scale(-1 1)"/>
+      </g>
+      <g clip-path="url(#rightHalf)" fill="#D4D4D4">
+        <use href="#ravenHalf"/>
+        <use href="#ravenHalf" transform="translate(512 0) scale(-1 1)"/>
+      </g>
+      <circle cx="184" cy="194" r="6.5" fill="#D4D4D4"/>
+      <circle cx="328" cy="194" r="6.5" fill="#000000"/>
+    </g>
+  </g>
+</svg>
