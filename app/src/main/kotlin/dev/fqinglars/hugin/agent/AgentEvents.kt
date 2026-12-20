@@ -1,7 +1,7 @@
 package dev.fqinglars.hugin.agent
 
 data class AgentConfig(
-    val maxToolIterations: Int = 4,
+    val maxToolIterations: Int = 12,
     val recordMemory: Boolean = true,
     val contextMaxChars: Int? = null,
     val llmRequest: LlmRequest = LlmRequest(),

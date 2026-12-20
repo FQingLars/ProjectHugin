@@ -218,7 +218,7 @@ class AgentOrchestratorTest {
     }
 
     @Test
-    fun `fails when tool iterations exceed the limit`() {
+    fun `when tool iterations exceed the limit asks for a final answer without tools`() {
         val tools = ToolRegistry()
         var invocations = 0
         tools.register(
@@ -232,6 +232,7 @@ class AgentOrchestratorTest {
             turns = listOf(
                 ScriptedLlmTurn(toolCalls = listOf(LlmChunk.ToolCall("c1", "ping", "{}"))),
                 ScriptedLlmTurn(toolCalls = listOf(LlmChunk.ToolCall("c2", "ping", "{}"))),
+                ScriptedLlmTurn(textChunks = listOf("Готово. ")),
             ),
             tools = tools,
             maxToolIterations = 1,
@@ -240,10 +241,13 @@ class AgentOrchestratorTest {
         val events = harness.run("s1", "Пингуй")
 
         assertEquals(1, invocations)
-        assertEquals(2, harness.llm.calls)
-        assertTrue(events.none { it is AgentEvent.Completed })
-        val failure = events.filterIsInstance<AgentEvent.Failed>().single()
-        assertTrue(failure.message.contains("Maximum tool iterations"))
+        assertEquals(3, harness.llm.calls)
+        assertTrue(harness.llm.requests[2].tools.isEmpty())
+        val finished = events.filterIsInstance<AgentEvent.ToolCallFinished>()
+        assertEquals(listOf("c1", "c2"), finished.map { it.id })
+        assertTrue(finished[1].content.contains("Tool budget exhausted"))
+        assertTrue(events.none { it is AgentEvent.Failed })
+        assertEquals("Готово.", events.filterIsInstance<AgentEvent.Completed>().single().text)
     }
 
     @Test

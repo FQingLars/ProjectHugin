@@ -49,7 +49,7 @@
 - [ ] Проверка доступности из сети Беларуси на месте (в dev-окружении `export.arxiv.org` и `arxiv.org/pdf` доступны; сервер рассчитан на домашний узел/VPN).
 
 ### Фаза 4 — Hugin: агентное ядро (90 JVM-тестов в `:app`)
-- [x] Пакет `agent` в `:app` (чистый Kotlin, без Android API): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry`, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator` (стриминг текста, предложения → TTS, цикл LLM ↔ tool calls с лимитом итераций, обработка ошибок/невалидных аргументов, отмена, события `AgentEvent`).
+- [x] Пакет `agent` в `:app` (чистый Kotlin, без Android API): `SttEngine`, `TtsEngine`, `LlmClient`, `ToolRegistry`, `SentenceSplitter`, `PromptBuilder`, `AgentOrchestrator` (стриминг текста, предложения → TTS, цикл LLM ↔ tool calls с лимитом 12 раундов и мягким завершением: после исчерпания бюджета модель получает запрос без инструментов и отвечает по уже полученным результатам; обработка ошибок/невалидных аргументов, отмена, события `AgentEvent`).
 - [x] Мост `MemoryToolCatalog.registerIn(ToolRegistry)` — инструменты `munin.*` доступны агенту.
 - [x] `AgentOrchestrator` пишет ходы в `WorkingContextStore` и сохраняет итоги в Munin через `MuninAgentMemory` (по флагу `recordMemory`).
 - [x] Unit-тесты полного текстового цикла на фейках: фраза → `ContextAssembler` → `FakeLlmClient` → tool call → ответ по предложениям → TTS/рабочий контекст/память.

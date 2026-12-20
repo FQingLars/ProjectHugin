@@ -45,12 +45,14 @@ class AgentOrchestrator(
         val splitter = SentenceSplitter()
         val spokenTurns = ArrayList<String>()
         var toolRounds = 0
+        var toolsAllowed = true
 
         try {
             while (true) {
                 val turnText = StringBuilder()
                 val toolCalls = ArrayList<LlmToolCall>()
-                llmClient.stream(messages, toolRegistry.specs(), llmRequest).collect { chunk ->
+                val availableTools = if (toolsAllowed) toolRegistry.specs() else emptyList()
+                llmClient.stream(messages, availableTools, llmRequest).collect { chunk ->
                     when (chunk) {
                         is LlmChunk.Text -> {
                             turnText.append(chunk.delta)
@@ -70,9 +72,29 @@ class AgentOrchestrator(
 
                 emitSentences(splitter.flush())
                 if (turnText.isNotBlank()) spokenTurns += turnText.toString().trim()
+                if (!toolsAllowed) {
+                    break
+                }
                 if (toolRounds >= config.maxToolIterations) {
-                    emit(AgentEvent.Failed("Maximum tool iterations exceeded (" + config.maxToolIterations + ")"))
-                    return@flow
+                    toolsAllowed = false
+                    val limitMessage = "Tool budget exhausted (" + config.maxToolIterations +
+                        " rounds). Do not call more tools; answer using the results you already have."
+                    messages += LlmMessage(
+                        role = LlmRole.ASSISTANT,
+                        content = turnText.toString(),
+                        toolCalls = toolCalls,
+                    )
+                    for (call in toolCalls) {
+                        emit(AgentEvent.ToolCallStarted(call.id, call.name))
+                        emit(AgentEvent.ToolCallFinished(call.id, call.name, false, limitMessage))
+                        messages += LlmMessage(
+                            role = LlmRole.TOOL,
+                            content = "Error: " + limitMessage,
+                            toolCallId = call.id,
+                            name = call.name,
+                        )
+                    }
+                    continue
                 }
                 toolRounds++
                 messages += LlmMessage(
