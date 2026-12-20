@@ -22,18 +22,20 @@
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
 - [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (31 JVM-тест в `:app`).
+- [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase`.
 
-> Важно: экран настроек пока только сохраняет выбор триггеров и аудиоустройств. Голосовой сессии, чтения/записи звука и применения выбора к аудиотракту ещё нет.
+> Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована и покрыта JVM-тестами, но Android-адаптер `AndroidSqlDatabase` пока проверен только компиляцией.
 
 ## Что осталось
 
-### Фаза 2 — персистентность Munin
-- [ ] Решить: SQLDelight (JVM + Android драйверы) или общие SQL-константы + адаптеры `sqlite-jdbc` (JVM) / `AndroidSqlite`.
-- [ ] SQLite-схема для L1/L2 и миграции.
-- [ ] Реализации `PersonaStore`, `EpisodicStore`, `WorkingContextStore` поверх SQLite (с адаптером для Android в `:app`).
-- [ ] JSON-сериализация/десериализация профиля персоны и метаданных.
-- [ ] `VectorIndex`: решить — брутфорс-косинус по сохранённым векторам или `sqlite-vec`; адаптер под общий порт.
-- [ ] Тесты персистентности: перезапуск с тем же файлом БД, миграции, TTL, удаление.
+### Фаза 2 — персистентность Munin (53 JVM-теста в `:munin`)
+- [x] Решение: общий слой SQL поверх порта `SqlDatabase` — JDBC-адаптер (`sqlite-jdbc`) для JVM-тестов и `AndroidSqlDatabase` (`SQLiteDatabase`) в `:app`.
+- [x] SQLite-схема L1/L2/L3 (`persona_profile`, `memories`, `vectors`, `working_turns`) и миграции через `PRAGMA user_version`.
+- [x] Реализации `PersonaStore`, `EpisodicStore`, `WorkingContextStore` поверх SQLite + Android-адаптер `AndroidSqlDatabase`.
+- [x] JSON-сериализация/десериализация профиля персоны (`facts`, `lists`, `rules`), метаданных и тегов.
+- [x] `VectorIndex`: брутфорс-косинус по BLOB-векторам в SQLite; `sqlite-vec` — позже за тем же портом.
+- [x] Тесты персистентности: перезапуск с тем же файлом БД, миграции, TTL, удаление, сквозной сценарий `MemoryToolCatalog`.
+- [ ] Проверка `AndroidSqlDatabase` на устройстве/эмуляторе (сейчас только компиляция в APK).
 
 ### Фаза 3 — внешний MCP-сервер arXiv (Python/FastMCP)
 - [ ] Создать `mcp/arxiv/` с `pyproject.toml` и pytest (проверить совместимость FastMCP с Python 3.14; при необходимости закрепить 3.12/3.13 через `uv`).
