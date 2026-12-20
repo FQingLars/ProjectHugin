@@ -28,9 +28,9 @@ class AndroidSqlDatabase private constructor(private val database: SQLiteDatabas
     }
 
     override fun <T> query(sql: String, args: List<Any?>, map: (SqlRow) -> T): List<T> {
-        val selectionArgs = if (args.isEmpty()) null else args.map { value -> value?.toString() }.toTypedArray()
+        val boundSql = SqlLiteralBinder.bind(sql, args)
         val result = ArrayList<T>()
-        database.rawQuery(sql, selectionArgs).use { cursor ->
+        database.rawQuery(boundSql, null).use { cursor ->
             val row = CursorRow(cursor)
             while (cursor.moveToNext()) result.add(map(row))
         }

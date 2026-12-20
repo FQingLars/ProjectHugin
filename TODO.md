@@ -22,9 +22,9 @@
   - [x] выбор «Авто» или конкретного устройства, сохранение в `SharedPreferences`, сброс на «Авто» при отключении устройства;
   - [x] `HuginTileService` (плитка Quick Settings отражает настройку и открывает приложение).
 - [x] `VoiceSessionService`: foreground service с типом `microphone`, уведомление с «Остановить», запуск по триггеру из приложения/плитки, захват звука с выбранного входа, сохранение WAV-записи и уведомление о сохранении (31 JVM-тест в `:app`).
-- [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase`.
+- [x] Персистентность Munin: SQLite-схема с миграциями, SQLite-адаптеры всех портов (`SqlitePersonaStore`, `SqliteEpisodicStore`, `SqliteVectorIndex`, `SqliteWorkingContextStore`), JSON-кодек, JDBC-адаптер и `AndroidSqlDatabase` (проверен инструментальными тестами на эмуляторе API 36, включая перезапуск процесса).
 
-> Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована и покрыта JVM-тестами, но Android-адаптер `AndroidSqlDatabase` пока проверен только компиляцией.
+> Важно: триггеры и устройства звука настраиваются и сохраняются; `VoiceSessionService` захватывает звук с выбранного входа в WAV. STT/LLM/TTS-пайплайна ещё нет; персистентность Munin (SQLite) реализована, покрыта JVM-тестами и проверена на эмуляторе Android 16 (API 36), включая перезапуск процесса.
 
 ## Что осталось
 
@@ -35,7 +35,7 @@
 - [x] JSON-сериализация/десериализация профиля персоны (`facts`, `lists`, `rules`), метаданных и тегов.
 - [x] `VectorIndex`: брутфорс-косинус по BLOB-векторам в SQLite; `sqlite-vec` — позже за тем же портом.
 - [x] Тесты персистентности: перезапуск с тем же файлом БД, миграции, TTL, удаление, сквозной сценарий `MemoryToolCatalog`.
-- [ ] Проверка `AndroidSqlDatabase` на устройстве/эмуляторе (сейчас только компиляция в APK).
+- [x] Инструментальные тесты `AndroidSqlDatabase` на эмуляторе (Android 16 / API 36): 4 теста + двухфазная проверка с `am force-stop` (данные сохраняются после перезапуска процесса).
 
 ### Фаза 3 — внешний MCP-сервер arXiv (Python/FastMCP)
 - [ ] Создать `mcp/arxiv/` с `pyproject.toml` и pytest (проверить совместимость FastMCP с Python 3.14; при необходимости закрепить 3.12/3.13 через `uv`).
@@ -76,7 +76,9 @@
 - [ ] Проверка сценариев с подключённой Bluetooth-гарнитурой и без неё.
 
 ### Фаза 7 — CI и сопровождение
-- [ ] GitHub Actions: `JAVA_HOME 21`, Android SDK, кэш Gradle, `./gradlew :munin:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`, `uv run pytest mcp/arxiv`.
+- [ ] GitHub Actions: `JAVA_HOME 21`, Android SDK, кэш Gradle, `./gradlew :munin:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+# при запущенном эмуляторе:
+./gradlew :app:connectedDebugAndroidTest`, `uv run pytest mcp/arxiv`.
 - [ ] Защита `main`, шаблон PR, обязательные проверки.
 - [ ] Обновлять `AGENTS.md` и этот `TODO.md` по мере закрытия фаз.
 

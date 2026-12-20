@@ -13,6 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.fqinglars.hugin"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk {
             version = release(34)
         }
@@ -56,4 +57,8 @@ dependencies {
 
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.core)
 }
