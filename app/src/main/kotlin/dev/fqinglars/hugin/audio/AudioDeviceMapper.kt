@@ -17,6 +17,7 @@ object AudioDeviceMapper {
             typeLabel = typeLabel,
             isBuiltIn = builtIn,
             isBluetooth = isBluetooth(type),
+            isBluetoothSco = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
         )
     }
 

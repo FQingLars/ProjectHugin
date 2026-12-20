@@ -24,6 +24,7 @@ class AudioDeviceMapperTest {
         assertEquals("CMF Headphone Pro", option.name)
         assertEquals("Bluetooth-гарнитура (SCO)", option.typeLabel)
         assertTrue(option.isBluetooth)
+        assertTrue(option.isBluetoothSco)
         assertFalse(option.isBuiltIn)
     }
 

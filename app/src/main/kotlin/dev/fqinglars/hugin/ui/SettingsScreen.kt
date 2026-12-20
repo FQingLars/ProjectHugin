@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +36,9 @@ import androidx.compose.ui.unit.sp
 import dev.fqinglars.hugin.audio.AudioDeviceOption
 import dev.fqinglars.hugin.audio.AudioDeviceSelection
 import dev.fqinglars.hugin.audio.AudioDeviceSource
+import dev.fqinglars.hugin.session.VoiceSessionBus
+import dev.fqinglars.hugin.session.VoiceSessionState
+import dev.fqinglars.hugin.session.VoiceTrigger
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.TriggerType
 
@@ -40,9 +46,12 @@ import dev.fqinglars.hugin.settings.TriggerType
 fun SettingsScreen(
     settings: HuginSettingsStore,
     audioSource: AudioDeviceSource,
+    onStartSession: (VoiceTrigger) -> Unit,
+    onStopSession: () -> Unit,
     onOpenAssistantSettings: () -> Unit,
 ) {
     var triggers by remember { mutableStateOf(settings.triggerSettings()) }
+    val sessionState by VoiceSessionBus.state.collectAsState()
     var preferredInput by remember { mutableStateOf(settings.preferredInputDeviceId()) }
     var preferredOutput by remember { mutableStateOf(settings.preferredOutputDeviceId()) }
     var inputDevices by remember { mutableStateOf(audioSource.inputDevices()) }
@@ -103,6 +112,15 @@ fun SettingsScreen(
             text = "Триггер и аудиоустройства",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(8.dp))
+        SectionTitle("ГОЛОСОВАЯ СЕССИЯ")
+        SessionSection(
+            state = sessionState,
+            inAppEnabled = triggers.isEnabled(TriggerType.IN_APP_BUTTON),
+            onStart = { onStartSession(VoiceTrigger.IN_APP_BUTTON) },
+            onStop = onStopSession,
         )
 
         Spacer(Modifier.height(8.dp))
@@ -282,6 +300,71 @@ private fun DeviceRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SessionSection(
+    state: VoiceSessionState,
+    inAppEnabled: Boolean,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.running) {
+            Text(text = "Сессия активна", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = "Вход: " + (state.inputDeviceName ?: "Авто") + " · чанков по 300 мс: " + state.chunksCaptured,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = onStop,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                ),
+            ) {
+                Text("Остановить")
+            }
+        } else {
+            Text(
+                text = "Захват звука с выбранного входа в фоновом сервисе.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = onStart,
+                enabled = inAppEnabled,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Запустить сессию")
+            }
+            if (!inAppEnabled) {
+                Text(
+                    text = "Включите триггер «Кнопка в приложении», чтобы запускать сессию с этого экрана.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        state.error?.let { error ->
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
         }
     }
 }
