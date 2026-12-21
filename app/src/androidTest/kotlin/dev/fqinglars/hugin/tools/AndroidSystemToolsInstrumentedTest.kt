@@ -30,6 +30,7 @@ class AndroidSystemToolsInstrumentedTest {
         assertTrue(registry.contains("system.open_settings"))
         assertTrue(registry.contains("ui.observe"))
         assertTrue(registry.contains("ui.act"))
+        assertTrue(registry.contains("screen.keypoints"))
 
         val result = registry.call(
             "system.shell",
@@ -74,6 +75,31 @@ class AndroidSystemToolsInstrumentedTest {
             buildJsonObject { put("action", "home") },
         )
         assertTrue("Expected success: " + result, result is ToolCallResult.Success)
+    }
+
+    @Test
+    fun screenKeypointsReturnsCoordinatesWhenAccessibilityEnabled() = runBlocking {
+        var connected = HuginAccessibilityService.isConnected
+        var waited = 0
+        while (!connected && waited < 5_000) {
+            delay(100)
+            waited += 100
+            connected = HuginAccessibilityService.isConnected
+        }
+        assumeTrue("Accessibility service is not enabled", connected)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = ToolRegistry()
+        AndroidSystemTools(context).registerIn(registry)
+        val result = registry.call(
+            "screen.keypoints",
+            buildJsonObject { put("max_points", 12) },
+        )
+        assertTrue("Expected screen.keypoints success: " + result, result is ToolCallResult.Success)
+        val text = (result as ToolCallResult.Success).content
+        android.util.Log.i("ScreenKeypointsTest", text)
+        assertTrue("Expected keypoints header: " + text, text.contains("Ключевые точки экрана"))
+        assertTrue("Expected at least one point: " + text, Regex("\\np\\d+ · x=").containsMatchIn(text))
     }
 
     @Test

@@ -3,14 +3,17 @@ package dev.fqinglars.hugin.system
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.view.Display
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 class HuginAccessibilityService : AccessibilityService() {
@@ -219,6 +222,42 @@ class HuginAccessibilityService : AccessibilityService() {
         performGlobalAction(action)
     }
 
+    suspend fun captureScreenshot(): Bitmap? = withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
+        withContext(Dispatchers.Main.immediate) {
+            suspendCancellableCoroutine { continuation ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : AccessibilityService.TakeScreenshotCallback {
+                            override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                                var copy: Bitmap? = null
+                                var hardware: Bitmap? = null
+                                val buffer = result.hardwareBuffer
+                                try {
+                                    hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                                    copy = hardware?.copy(Bitmap.Config.ARGB_8888, false)
+                                } catch (_: Exception) {
+                                    copy = null
+                                } finally {
+                                    runCatching { buffer.close() }
+                                    runCatching { hardware?.recycle() }
+                                }
+                                if (continuation.isActive) continuation.resume(copy)
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (continuation.isActive) continuation.resume(null)
+                            }
+                        },
+                    )
+                } catch (_: Exception) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+            }
+        }
+    }
+
     private suspend fun tapCenter(node: AccessibilityNodeInfo): Boolean {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
@@ -328,6 +367,7 @@ class HuginAccessibilityService : AccessibilityService() {
         private const val DEFAULT_MAX_NODES = 120
         private const val MAX_DEPTH = 40
         private const val MAX_TEXT_LENGTH = 160
+        private const val SCREENSHOT_TIMEOUT_MS = 3_000L
 
         @Volatile
         var instance: HuginAccessibilityService? = null

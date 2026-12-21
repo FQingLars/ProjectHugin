@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
 import dev.fqinglars.hugin.agent.ToolCallResult
@@ -11,7 +12,11 @@ import dev.fqinglars.hugin.agent.ToolHandler
 import dev.fqinglars.hugin.agent.ToolRegistry
 import dev.fqinglars.hugin.agent.ToolSpec
 import dev.fqinglars.hugin.system.HuginAccessibilityService
+import dev.fqinglars.hugin.system.ScreenKeypointBuilder
+import dev.fqinglars.hugin.system.ScreenKeypointFormatter
 import dev.fqinglars.hugin.system.UiObservationFormatter
+import dev.fqinglars.hugin.system.VisualKeypoint
+import dev.fqinglars.hugin.system.VisualKeypointExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -22,6 +27,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import kotlin.math.roundToInt
 
 class AndroidSystemTools(context: Context) {
     private val appContext = context.applicationContext
@@ -136,6 +142,26 @@ class AndroidSystemTools(context: Context) {
 
         registry.register(
             ToolSpec(
+                name = "screen.keypoints",
+                description = "Локальный анализ активного экрана: возвращает ключевые точки с координатами и условными " +
+                    "описаниями. Объединяет семантические элементы доступности (node_id) и визуально выделенные области " +
+                    "со скриншота. Изображение не отправляется в LLM. Используй для игр, canvas и картинок, где " +
+                    "ui.observe не показывает элементы; действия — system.control tap/swipe по координатам или ui.act по node_id.",
+                inputSchema = schema(
+                    properties = buildJsonObject {
+                        putJsonObject("max_points") {
+                            put("type", "integer")
+                            put("description", "Максимум точек, 1–80 (по умолчанию 30)")
+                        }
+                    },
+                    required = emptyList(),
+                ),
+            ),
+            ToolHandler { arguments -> screenKeypoints(arguments) },
+        )
+
+        registry.register(
+            ToolSpec(
                 name = "system.open_url",
                 description = "Открыть HTTP/HTTPS ссылку в браузере или приложении по умолчанию.",
                 inputSchema = schema(
@@ -225,6 +251,63 @@ class AndroidSystemTools(context: Context) {
         } else {
             ToolCallResult.Failure("Не удалось выполнить " + action + " по node_id=" + nodeId + "." + staleHint)
         }
+    }
+
+    private suspend fun screenKeypoints(arguments: JsonObject): ToolCallResult {
+        val access = HuginAccessibilityService.instance
+            ?: return ToolCallResult.Failure("screen.keypoints недоступен: AccessibilityService не включён. " + accessHint())
+        val maxPoints = ((arguments["max_points"] as? JsonPrimitive)?.intOrNull ?: 30)
+            .coerceIn(1, ScreenKeypointBuilder.MAX_POINTS)
+        val observation = access.observe((maxPoints * 3).coerceAtMost(250))
+        val screenshot = access.captureScreenshot()
+        var visualPoints: List<VisualKeypoint> = emptyList()
+        var width = 0
+        var height = 0
+        if (screenshot != null) {
+            var scaled: Bitmap? = null
+            try {
+                width = screenshot.width
+                height = screenshot.height
+                val maxDimension = maxOf(screenshot.width, screenshot.height)
+                scaled = if (maxDimension > SAMPLE_MAX_DIMENSION) {
+                    val ratio = SAMPLE_MAX_DIMENSION.toFloat() / maxDimension.toFloat()
+                    Bitmap.createScaledBitmap(
+                        screenshot,
+                        maxOf(1, (screenshot.width * ratio).roundToInt()),
+                        maxOf(1, (screenshot.height * ratio).roundToInt()),
+                        true,
+                    )
+                } else {
+                    screenshot
+                }
+                val pixels = IntArray(scaled.width * scaled.height)
+                scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+                visualPoints = VisualKeypointExtractor.extract(pixels, scaled.width, scaled.height, maxPoints * 2)
+            } finally {
+                if (scaled != null && scaled !== screenshot) scaled.recycle()
+                screenshot.recycle()
+            }
+        }
+        if (width <= 0 || height <= 0) {
+            val metrics = appContext.resources.displayMetrics
+            width = metrics.widthPixels
+            height = metrics.heightPixels
+        }
+        val note = if (screenshot == null) {
+            "визуальный снимок недоступен (защищённая поверхность или ограничение системы)"
+        } else {
+            null
+        }
+        val result = ScreenKeypointBuilder.build(
+            observation = observation,
+            width = width,
+            height = height,
+            visualPoints = visualPoints,
+            screenshotAvailable = screenshot != null,
+            maxPoints = maxPoints,
+            note = note,
+        )
+        return ToolCallResult.Success(ScreenKeypointFormatter.format(result))
     }
 
     private suspend fun runShell(arguments: JsonObject): ToolCallResult = withContext(Dispatchers.IO) {
@@ -493,6 +576,10 @@ class AndroidSystemTools(context: Context) {
 
     private fun JsonObject.numberArg(name: String): Float? =
         (this[name] as? JsonPrimitive)?.contentOrNull?.toFloatOrNull()
+
+    companion object {
+        private const val SAMPLE_MAX_DIMENSION = 360
+    }
 
     private fun schema(properties: JsonObject, required: List<String>): JsonObject = buildJsonObject {
         put("type", "object")
