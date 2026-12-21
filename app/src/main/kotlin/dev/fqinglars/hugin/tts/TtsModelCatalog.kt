@@ -1,22 +1,10 @@
 package dev.fqinglars.hugin.tts
 
+import dev.fqinglars.hugin.models.ModelRemoteFile
+import dev.fqinglars.hugin.models.ModelSizes
+import dev.fqinglars.hugin.models.ModelSource
 import dev.fqinglars.hugin.settings.TtsEngineKind
-
-data class TtsRemoteFile(
-    val relativePath: String,
-    val url: String,
-)
-
-sealed interface TtsModelSource {
-    data class Archive(
-        val url: String,
-        val stripComponents: Int = 1,
-    ) : TtsModelSource
-
-    data class RemoteFiles(
-        val files: List<TtsRemoteFile>,
-    ) : TtsModelSource
-}
+import java.io.File
 
 data class TtsModelOption(
     val id: String,
@@ -24,7 +12,7 @@ data class TtsModelOption(
     val label: String,
     val description: String,
     val sizeBytes: Long,
-    val source: TtsModelSource,
+    val source: ModelSource,
 )
 
 object TtsModelCatalog {
@@ -47,7 +35,7 @@ object TtsModelCatalog {
             label = "Supertonic 3 (мультиязычный)",
             description = "Локальный многоязычный синтез речи, включая русский",
             sizeBytes = 398_652_950L,
-            source = TtsModelSource.RemoteFiles(
+            source = ModelSource.RemoteFiles(
                 files = listOf(
                     remote("onnx/duration_predictor.onnx"),
                     remote("onnx/text_encoder.onnx"),
@@ -74,10 +62,13 @@ object TtsModelCatalog {
 
     fun defaultFor(engine: TtsEngineKind): TtsModelOption? = forEngine(engine).firstOrNull()
 
-    fun formatSize(bytes: Long): String {
-        val mb = bytes / (1024.0 * 1024.0)
-        return "≈" + String.format(java.util.Locale.US, "%.0f", mb) + " МБ"
+    fun targetDirectory(option: TtsModelOption, modelsRoot: File): File = when (option.engine) {
+        TtsEngineKind.PIPER -> File(File(modelsRoot, "piper"), option.id)
+        TtsEngineKind.SUPERTONIC -> File(modelsRoot, "supertonic")
+        TtsEngineKind.NONE -> throw IllegalArgumentException("Для TtsEngineKind.NONE модель не требуется")
     }
+
+    fun formatSize(bytes: Long): String = ModelSizes.formatSize(bytes)
 
     private fun piperVoice(id: String, label: String, sizeBytes: Long): TtsModelOption =
         TtsModelOption(
@@ -86,12 +77,12 @@ object TtsModelCatalog {
             label = label,
             description = "Русский голос Piper, модель " + id,
             sizeBytes = sizeBytes,
-            source = TtsModelSource.Archive(
+            source = ModelSource.Archive(
                 url = PIPER_RELEASE_BASE + "vits-piper-" + id + ".tar.bz2",
                 stripComponents = 1,
             ),
         )
 
-    private fun remote(path: String): TtsRemoteFile =
-        TtsRemoteFile(relativePath = path, url = SUPERTONIC_BASE + path)
+    private fun remote(path: String): ModelRemoteFile =
+        ModelRemoteFile(relativePath = path, url = SUPERTONIC_BASE + path)
 }

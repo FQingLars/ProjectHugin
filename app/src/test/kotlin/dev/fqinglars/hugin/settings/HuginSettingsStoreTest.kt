@@ -221,6 +221,27 @@ class HuginSettingsStoreTest {
     }
 
     @Test
+    fun `stt engine and model selection persist per engine`() {
+        assertEquals(SttEngineKind.TONE, store.sttEngineKind())
+        assertEquals(null, store.sttModelId(SttEngineKind.TONE))
+
+        store.saveSttEngineKind(SttEngineKind.GIGAAM)
+        store.saveSttModelId(SttEngineKind.GIGAAM, " gigaam-v3-ctc-punct ")
+        store.saveSttModelId(SttEngineKind.WHISPER, "whisper-base")
+        val reloaded = HuginSettingsStore(storage)
+        assertEquals(SttEngineKind.GIGAAM, reloaded.sttEngineKind())
+        assertEquals("gigaam-v3-ctc-punct", reloaded.sttModelId(SttEngineKind.GIGAAM))
+        assertEquals("whisper-base", reloaded.sttModelId(SttEngineKind.WHISPER))
+        assertEquals(null, reloaded.sttModelId(SttEngineKind.TONE))
+
+        store.saveSttModelId(SttEngineKind.GIGAAM, "   ")
+        assertEquals(null, HuginSettingsStore(storage).sttModelId(SttEngineKind.GIGAAM))
+
+        storage.putString("stt_engine", "unknown")
+        assertEquals(SttEngineKind.TONE, HuginSettingsStore(storage).sttEngineKind())
+    }
+
+    @Test
     fun `custom mcp plugin can be added via update`() {
         val plugin = InstalledMcpPlugin(
             id = "custom-1",

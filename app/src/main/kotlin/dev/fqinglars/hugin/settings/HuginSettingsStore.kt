@@ -19,6 +19,12 @@ enum class TtsEngineKind(val storageKey: String, val label: String) {
     NONE("none", "Ничего"),
 }
 
+enum class SttEngineKind(val storageKey: String, val label: String) {
+    TONE("tone", "T-One"),
+    GIGAAM("gigaam", "GigaAM"),
+    WHISPER("whisper", "Whisper"),
+}
+
 class HuginSettingsStore(private val storage: SettingsStorage) {
     fun triggerSettings(): TriggerSettings =
         TriggerSettings.fromStorage(storage.getStringSet(KEY_TRIGGERS))
@@ -53,6 +59,21 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
 
     fun saveTtsEngineKind(kind: TtsEngineKind) {
         storage.putString(KEY_TTS_ENGINE, kind.storageKey)
+    }
+
+    fun sttEngineKind(): SttEngineKind =
+        SttEngineKind.entries.firstOrNull { it.storageKey == storage.getString(KEY_STT_ENGINE) }
+            ?: SttEngineKind.TONE
+
+    fun saveSttEngineKind(kind: SttEngineKind) {
+        storage.putString(KEY_STT_ENGINE, kind.storageKey)
+    }
+
+    fun sttModelId(engine: SttEngineKind): String? =
+        storage.getString(sttModelKey(engine))?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun saveSttModelId(engine: SttEngineKind, modelId: String) {
+        storage.putString(sttModelKey(engine), modelId.trim().takeIf { it.isNotEmpty() })
     }
 
     fun piperVoice(): String =
@@ -177,6 +198,7 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
         private const val KEY_OUTPUT_DEVICE = "preferred_output_device_id"
         private const val KEY_TTS_ENGINE = "tts_engine"
         private const val KEY_PIPER_VOICE = "piper_voice"
+        private const val KEY_STT_ENGINE = "stt_engine"
         private const val KEY_LLM_PROVIDER = "llm_provider"
         private const val KEY_LLM_MODEL = "llm_model"
         private const val KEY_LLM_CUSTOM_BASE_URL = "llm_custom_base_url"
@@ -188,5 +210,6 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
         private const val KEY_MCP_TOKEN = "mcp_token"
 
         private fun apiKeyKey(providerId: String): String = "llm_api_key_" + providerId.trim()
+        private fun sttModelKey(engine: SttEngineKind): String = "stt_model_" + engine.storageKey
     }
 }

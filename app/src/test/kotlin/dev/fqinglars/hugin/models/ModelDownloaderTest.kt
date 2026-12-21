@@ -1,6 +1,5 @@
-package dev.fqinglars.hugin.tts
+package dev.fqinglars.hugin.models
 
-import dev.fqinglars.hugin.settings.TtsEngineKind
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -18,10 +17,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.io.File
-import java.io.FileOutputStream
+import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 
-class TtsModelDownloaderTest {
+class ModelDownloaderTest {
     private lateinit var server: MockWebServer
 
     @BeforeEach
@@ -36,9 +35,8 @@ class TtsModelDownloaderTest {
     }
 
     @Test
-    fun `downloads piper archive strips root directory and reports progress`() = runBlocking {
-        val work = Files.createTempDirectory("hugin-tts-download").toFile()
-        val archive = File(work, "voice.tar.bz2")
+    fun `downloads archive strips root directory and reports progress`() = runBlocking {
+        val work = Files.createTempDirectory("hugin-model-download").toFile()
         val archiveBytes = buildArchive(
             mapOf(
                 "vits-piper-test-voice/test-voice.onnx" to ByteArray(1200) { it.toByte() },
@@ -46,25 +44,18 @@ class TtsModelDownloaderTest {
                 "vits-piper-test-voice/espeak-ng-data/phondata" to "phondata".toByteArray(),
             ),
         )
-        archive.writeBytes(archiveBytes)
         server.enqueue(MockResponse().setBody(Buffer().write(archiveBytes)))
 
-        val option = TtsModelOption(
-            id = "test-voice",
-            engine = TtsEngineKind.PIPER,
-            label = "Test",
-            description = "Test voice",
-            sizeBytes = archiveBytes.size.toLong(),
-            source = TtsModelSource.Archive(server.url("/voice.tar.bz2").toString(), stripComponents = 1),
-        )
+        val target = File(work, "models/piper/test-voice")
         val progress = mutableListOf<Pair<Long, Long>>()
-        val modelsRoot = File(work, "models")
-
-        TtsModelDownloader().download(option, modelsRoot) { downloaded, total ->
+        ModelDownloader().download(
+            source = ModelSource.Archive(server.url("/voice.tar.bz2").toString(), stripComponents = 1),
+            targetDirectory = target,
+            expectedSizeBytes = archiveBytes.size.toLong(),
+        ) { downloaded, total ->
             progress += downloaded to total
         }
 
-        val target = File(modelsRoot, "piper/test-voice")
         assertTrue(File(target, "test-voice.onnx").isFile)
         assertEquals("tokens", File(target, "tokens.txt").readText())
         assertTrue(File(target, "espeak-ng-data/phondata").isFile)
@@ -72,13 +63,12 @@ class TtsModelDownloaderTest {
         assertTrue(progress.isNotEmpty())
         assertEquals(archiveBytes.size.toLong(), progress.last().first)
         assertEquals(archiveBytes.size.toLong(), progress.last().second)
-        assertEquals(listOf("piper"), modelsRoot.list()?.toList())
-        assertEquals(listOf("test-voice"), File(modelsRoot, "piper").list()?.toList())
+        assertEquals(listOf("test-voice"), File(work, "models/piper").list()?.toList())
     }
 
     @Test
-    fun `downloads supertonic remote files into target directory`() = runBlocking {
-        val work = Files.createTempDirectory("hugin-tts-files").toFile()
+    fun `downloads remote files into target directory`() = runBlocking {
+        val work = Files.createTempDirectory("hugin-model-files").toFile()
         val a = "{\"tts\":true}".toByteArray()
         val b = "{\"style\":1}".toByteArray()
         server.dispatcher = object : Dispatcher() {
@@ -89,64 +79,55 @@ class TtsModelDownloaderTest {
                     else -> MockResponse().setResponseCode(404)
                 }
         }
-        val option = TtsModelOption(
-            id = "supertonic-3",
-            engine = TtsEngineKind.SUPERTONIC,
-            label = "Supertonic",
-            description = "Test",
-            sizeBytes = (a.size + b.size).toLong(),
-            source = TtsModelSource.RemoteFiles(
+        val target = File(work, "models/supertonic")
+        val progress = mutableListOf<Pair<Long, Long>>()
+        ModelDownloader().download(
+            source = ModelSource.RemoteFiles(
                 listOf(
-                    TtsRemoteFile("onnx/tts.json", server.url("/onnx/tts.json").toString()),
-                    TtsRemoteFile("voice_styles/M1.json", server.url("/voice_styles/M1.json").toString()),
+                    ModelRemoteFile("onnx/tts.json", server.url("/onnx/tts.json").toString()),
+                    ModelRemoteFile("voice_styles/M1.json", server.url("/voice_styles/M1.json").toString()),
                 ),
             ),
-        )
-        val progress = mutableListOf<Pair<Long, Long>>()
-        val modelsRoot = File(work, "models")
-
-        TtsModelDownloader().download(option, modelsRoot) { downloaded, total ->
+            targetDirectory = target,
+            expectedSizeBytes = (a.size + b.size).toLong(),
+        ) { downloaded, total ->
             progress += downloaded to total
         }
 
-        val target = File(modelsRoot, "supertonic")
         assertEquals(String(a), File(target, "onnx/tts.json").readText())
         assertEquals(String(b), File(target, "voice_styles/M1.json").readText())
         assertEquals((a.size + b.size).toLong(), progress.last().first)
         assertEquals((a.size + b.size).toLong(), progress.last().second)
-        assertTrue(modelsRoot.list()?.none { it.startsWith(".") } == true)
+        assertTrue(File(work, "models").list()?.none { it.startsWith(".") } == true)
     }
 
     @Test
     fun `failed download keeps previous model and cleans staging`() = runBlocking {
-        val work = Files.createTempDirectory("hugin-tts-failed").toFile()
-        val modelsRoot = File(work, "models")
-        val existing = File(modelsRoot, "supertonic/onnx/existing.bin")
+        val work = Files.createTempDirectory("hugin-model-failed").toFile()
+        val target = File(work, "models/supertonic")
+        val existing = File(target, "onnx/existing.bin")
         existing.parentFile?.mkdirs()
         existing.writeText("keep")
         server.enqueue(MockResponse().setResponseCode(500))
 
-        val option = TtsModelOption(
-            id = "supertonic-3",
-            engine = TtsEngineKind.SUPERTONIC,
-            label = "Supertonic",
-            description = "Test",
-            sizeBytes = 10,
-            source = TtsModelSource.RemoteFiles(
-                listOf(TtsRemoteFile("onnx/tts.json", server.url("/onnx/tts.json").toString())),
-            ),
-        )
-
-        assertThrows(TtsModelDownloadException::class.java) {
-            runBlocking { TtsModelDownloader().download(option, modelsRoot) }
+        assertThrows(ModelDownloadException::class.java) {
+            runBlocking {
+                ModelDownloader().download(
+                    source = ModelSource.RemoteFiles(
+                        listOf(ModelRemoteFile("onnx/tts.json", server.url("/onnx/tts.json").toString())),
+                    ),
+                    targetDirectory = target,
+                    expectedSizeBytes = 10,
+                )
+            }
         }
 
         assertEquals("keep", existing.readText())
-        assertTrue(modelsRoot.list()?.none { it.startsWith(".supertonic") } == true)
+        assertTrue(File(work, "models").list()?.none { it.startsWith(".") } == true)
     }
 
     private fun buildArchive(entries: Map<String, ByteArray>): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
+        val out = ByteArrayOutputStream()
         BZip2CompressorOutputStream(out).use { bzip ->
             TarArchiveOutputStream(bzip).use { tar ->
                 entries.forEach { (name, bytes) ->

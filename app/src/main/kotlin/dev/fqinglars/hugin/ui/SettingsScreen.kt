@@ -19,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -47,19 +46,22 @@ import dev.fqinglars.hugin.audio.AudioDeviceSource
 import dev.fqinglars.hugin.llm.LlmProviderCatalog
 import dev.fqinglars.hugin.llm.ModelCatalogClient
 import dev.fqinglars.hugin.llm.ModelOption
+import dev.fqinglars.hugin.models.ModelDownloader
 import dev.fqinglars.hugin.models.ModelLocator
 import dev.fqinglars.hugin.settings.HuginSettingsStore
+import dev.fqinglars.hugin.settings.SttEngineKind
 import dev.fqinglars.hugin.settings.TriggerType
 import dev.fqinglars.hugin.settings.TtsEngineKind
+import dev.fqinglars.hugin.stt.SttModelCatalog
+import dev.fqinglars.hugin.stt.SttModelLocator
+import dev.fqinglars.hugin.stt.SttModelOption
 import dev.fqinglars.hugin.tts.TtsModelCatalog
-import dev.fqinglars.hugin.tts.TtsModelDownloader
 import dev.fqinglars.hugin.tts.TtsModelOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 private enum class SettingsTab { GENERAL, MCP }
 
@@ -111,7 +113,22 @@ fun SettingsScreen(
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var installedVersion by remember { mutableStateOf(0) }
-    val downloader = remember { TtsModelDownloader() }
+
+    val initialSttKind = settings.sttEngineKind()
+    var sttKind by remember { mutableStateOf(initialSttKind) }
+    var sttModelId by remember {
+        val configured = settings.sttModelId(initialSttKind)
+            ?.takeIf { SttModelCatalog.byId(it)?.engine == initialSttKind }
+        mutableStateOf(configured ?: SttModelCatalog.defaultFor(initialSttKind)?.id.orEmpty())
+    }
+    var sttEngineExpanded by remember { mutableStateOf(false) }
+    var sttModelExpanded by remember { mutableStateOf(false) }
+    var downloadingSttModelId by remember { mutableStateOf<String?>(null) }
+    var sttDownloadProgress by remember { mutableStateOf<Float?>(null) }
+    var sttDownloadError by remember { mutableStateOf<String?>(null) }
+    var sttInstalledVersion by remember { mutableStateOf(0) }
+
+    val downloader = remember { ModelDownloader() }
     val modelClient = remember { ModelCatalogClient() }
     val scope = rememberCoroutineScope()
 
@@ -230,6 +247,15 @@ fun SettingsScreen(
     val selectedModelInstalled = remember(selectedTtsModel?.id, ttsKind, installedVersion) {
         selectedTtsModel?.let { isModelInstalled(context, it) } ?: false
     }
+    val sttModels = remember(sttKind) { SttModelCatalog.forEngine(sttKind) }
+    val selectedSttModel = remember(sttKind, sttModelId) {
+        SttModelCatalog.byId(sttModelId)?.takeIf { it.engine == sttKind }
+            ?: SttModelCatalog.defaultFor(sttKind)
+    }
+    val selectedSttInstalled = remember(selectedSttModel?.id, sttKind, sttInstalledVersion) {
+        selectedSttModel?.let { SttModelLocator.isInstalled(context, it) } ?: false
+    }
+    val anyDownloading = downloadingModelId != null || downloadingSttModelId != null
 
     Column(
         modifier = Modifier
@@ -464,6 +490,113 @@ fun SettingsScreen(
         )
 
         Spacer(Modifier.height(8.dp))
+        SectionTitle("РАСПОЗНАВАНИЕ РЕЧИ (STT)")
+        DeviceHint("Модели STT скачиваются из интернета по требованию — выберите движок и модель.")
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            DropdownField(
+                label = "Движок STT",
+                value = sttKind.label,
+                onClick = { sttEngineExpanded = true },
+            )
+            DropdownMenu(
+                expanded = sttEngineExpanded,
+                onDismissRequest = { sttEngineExpanded = false },
+            ) {
+                SttEngineKind.entries.forEach { kind ->
+                    DropdownMenuItem(
+                        text = { Text(kind.label) },
+                        onClick = {
+                            sttKind = kind
+                            settings.saveSttEngineKind(kind)
+                            val saved = settings.sttModelId(kind)
+                                ?.takeIf { SttModelCatalog.byId(it)?.engine == kind }
+                            sttModelId = saved ?: SttModelCatalog.defaultFor(kind)?.id.orEmpty()
+                            sttEngineExpanded = false
+                            sttModelExpanded = false
+                            sttDownloadError = null
+                            sttDownloadProgress = null
+                        },
+                    )
+                }
+            }
+        }
+
+        if (selectedSttModel != null) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                DropdownField(
+                    label = "Модель STT",
+                    value = selectedSttModel.label,
+                    onClick = { if (sttModels.isNotEmpty()) sttModelExpanded = true },
+                )
+                DropdownMenu(
+                    expanded = sttModelExpanded,
+                    onDismissRequest = { sttModelExpanded = false },
+                ) {
+                    sttModels.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label + " · " + SttModelCatalog.formatSize(option.sizeBytes)) },
+                            onClick = {
+                                sttModelId = option.id
+                                settings.saveSttModelId(sttKind, option.id)
+                                sttModelExpanded = false
+                                sttDownloadError = null
+                                sttDownloadProgress = null
+                            },
+                        )
+                    }
+                }
+            }
+            DeviceHint(
+                selectedSttModel.description + " · " + SttModelCatalog.formatSize(selectedSttModel.sizeBytes),
+            )
+            DownloadableModelStatus(
+                installed = selectedSttInstalled,
+                installedText = "Модель установлена: " + selectedSttModel.id,
+                missingText = "Модель не установлена. Скачайте её (" +
+                    SttModelCatalog.formatSize(selectedSttModel.sizeBytes) + ").",
+                downloading = downloadingSttModelId == selectedSttModel.id,
+                progress = sttDownloadProgress,
+                error = sttDownloadError,
+                downloadEnabled = !anyDownloading,
+                downloadLabel = "Скачать модель (" + SttModelCatalog.formatSize(selectedSttModel.sizeBytes) + ")",
+                onDownload = {
+                    val option = selectedSttModel
+                    if (!anyDownloading) {
+                        downloadingSttModelId = option.id
+                        sttDownloadProgress = 0f
+                        sttDownloadError = null
+                        scope.launch {
+                            try {
+                                downloader.download(
+                                    source = option.source,
+                                    targetDirectory = SttModelLocator.downloadDirectory(context, option),
+                                    expectedSizeBytes = option.sizeBytes,
+                                ) { downloaded, total ->
+                                    withContext(Dispatchers.Main.immediate) {
+                                        sttDownloadProgress = if (total > 0) {
+                                            (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                }
+                                sttInstalledVersion++
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                sttDownloadError = e.message ?: "Не удалось скачать модель"
+                            } finally {
+                                downloadingSttModelId = null
+                                sttDownloadProgress = null
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
         SectionTitle("ОЗВУЧКА (TTS)")
         DeviceHint("Модели TTS не входят в APK — выберите движок и модель и скачайте её из интернета.")
 
@@ -525,41 +658,32 @@ fun SettingsScreen(
                 }
             }
             DeviceHint(selectedTtsModel.description + " · " + TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes))
-            if (downloadingModelId == selectedTtsModel.id) {
-                val progress = downloadProgress
-                Text(
-                    text = if (progress != null) {
-                        "Загрузка… " + (progress * 100).roundToInt() + "%"
-                    } else {
-                        "Загрузка…"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (progress != null) {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            } else if (selectedModelInstalled) {
-                DeviceHint("Модель установлена: " + selectedTtsModel.id)
-            } else {
-                DeviceHint(
-                    "Модель не установлена. Скачайте её (" + TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes) + ").",
-                )
-                Button(
-                    onClick = {
-                        val option = selectedTtsModel
-                        if (downloadingModelId != null) return@Button
+            DownloadableModelStatus(
+                installed = selectedModelInstalled,
+                installedText = "Модель установлена: " + selectedTtsModel.id,
+                missingText = "Модель не установлена. Скачайте её (" +
+                    TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes) + ").",
+                downloading = downloadingModelId == selectedTtsModel.id,
+                progress = downloadProgress,
+                error = downloadError,
+                downloadEnabled = !anyDownloading,
+                downloadLabel = "Скачать модель (" + TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes) + ")",
+                onDownload = {
+                    val option = selectedTtsModel
+                    if (!anyDownloading) {
                         downloadingModelId = option.id
                         downloadProgress = 0f
                         downloadError = null
                         scope.launch {
                             try {
-                                downloader.download(option, ModelLocator.modelsRoot(context)) { downloaded, total ->
+                                downloader.download(
+                                    source = option.source,
+                                    targetDirectory = TtsModelCatalog.targetDirectory(
+                                        option,
+                                        ModelLocator.modelsRoot(context),
+                                    ),
+                                    expectedSizeBytes = option.sizeBytes,
+                                ) { downloaded, total ->
                                     withContext(Dispatchers.Main.immediate) {
                                         downloadProgress = if (total > 0) {
                                             (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -578,21 +702,9 @@ fun SettingsScreen(
                                 downloadProgress = null
                             }
                         }
-                    },
-                    enabled = downloadingModelId == null,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Скачать модель (" + TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes) + ")")
-                }
-            }
-            downloadError?.let { error ->
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-            }
+                    }
+                },
+            )
         }
 
         Spacer(Modifier.height(8.dp))

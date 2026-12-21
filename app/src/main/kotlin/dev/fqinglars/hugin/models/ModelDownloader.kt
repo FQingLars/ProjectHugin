@@ -1,6 +1,5 @@
-package dev.fqinglars.hugin.tts
+package dev.fqinglars.hugin.models
 
-import dev.fqinglars.hugin.settings.TtsEngineKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,47 +16,71 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class TtsModelDownloadException(message: String, cause: Throwable? = null) : Exception(message, cause)
+data class ModelRemoteFile(
+    val relativePath: String,
+    val url: String,
+)
 
-class TtsModelDownloader(
+sealed interface ModelSource {
+    data class Archive(
+        val url: String,
+        val stripComponents: Int = 1,
+    ) : ModelSource
+
+    data class RemoteFiles(
+        val files: List<ModelRemoteFile>,
+    ) : ModelSource
+}
+
+class ModelDownloadException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+object ModelSizes {
+    fun formatSize(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return "≈" + String.format(java.util.Locale.US, "%.0f", mb) + " МБ"
+    }
+}
+
+class ModelDownloader(
     private val httpClient: OkHttpClient = defaultHttpClient(),
 ) {
     suspend fun download(
-        option: TtsModelOption,
-        modelsRoot: File,
+        source: ModelSource,
+        targetDirectory: File,
+        expectedSizeBytes: Long = -1L,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ) = withContext(Dispatchers.IO) {
-        val target = targetDirectory(option, modelsRoot)
-        val parent = target.parentFile ?: throw TtsModelDownloadException("Не удалось определить каталог модели")
+        val target = targetDirectory
+        val parent = target.parentFile ?: throw ModelDownloadException("Не удалось определить каталог модели")
         if (!parent.exists() && !parent.mkdirs()) {
-            throw TtsModelDownloadException("Не удалось создать каталог " + parent.absolutePath)
+            throw ModelDownloadException("Не удалось создать каталог " + parent.absolutePath)
         }
         val staging = File(parent, "." + target.name + ".staging-" + System.nanoTime())
         var archiveTemp: File? = null
         try {
             if (staging.exists()) staging.deleteRecursively()
             if (!staging.mkdirs()) {
-                throw TtsModelDownloadException("Не удалось создать каталог " + staging.absolutePath)
+                throw ModelDownloadException("Не удалось создать каталог " + staging.absolutePath)
             }
-            when (val source = option.source) {
-                is TtsModelSource.Archive -> {
+            when (source) {
+                is ModelSource.Archive -> {
                     archiveTemp = File(parent, "." + target.name + ".archive-" + System.nanoTime() + ".tmp")
-                    val expectedTotal = option.sizeBytes.takeIf { it > 0 } ?: -1L
+                    val expectedTotal = expectedSizeBytes.takeIf { it > 0 } ?: -1L
                     streamToFile(source.url, archiveTemp, expectedTotal, onProgress)
                     extractTarBz2(archiveTemp, staging, source.stripComponents)
                 }
-                is TtsModelSource.RemoteFiles -> {
-                    downloadFiles(source, staging, option.sizeBytes, onProgress)
+                is ModelSource.RemoteFiles -> {
+                    downloadFiles(source, staging, expectedSizeBytes, onProgress)
                 }
             }
             replaceDirectory(staging, target)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: TtsModelDownloadException) {
+        } catch (e: ModelDownloadException) {
             throw e
         } catch (e: Exception) {
-            throw TtsModelDownloadException(
-                "Не удалось скачать модель " + option.label + ": " + (e.message ?: e::class.simpleName),
+            throw ModelDownloadException(
+                "Не удалось скачать модель: " + (e.message ?: e::class.simpleName),
                 e,
             )
         } finally {
@@ -67,12 +90,12 @@ class TtsModelDownloader(
     }
 
     private suspend fun downloadFiles(
-        source: TtsModelSource.RemoteFiles,
+        source: ModelSource.RemoteFiles,
         staging: File,
         declaredTotalBytes: Long,
         onProgress: suspend (Long, Long) -> Unit,
     ) {
-        if (source.files.isEmpty()) throw TtsModelDownloadException("В каталоге модели нет файлов для загрузки")
+        if (source.files.isEmpty()) throw ModelDownloadException("В каталоге модели нет файлов для загрузки")
         val stagingCanonical = staging.canonicalFile
         val total = declaredTotalBytes.takeIf { it > 0 } ?: -1L
         var base = 0L
@@ -102,13 +125,13 @@ class TtsModelDownloader(
         val response = try {
             httpClient.newCall(request).execute()
         } catch (e: IOException) {
-            throw TtsModelDownloadException("Нет соединения для загрузки " + url + ": " + (e.message ?: "сеть недоступна"), e)
+            throw ModelDownloadException("Нет соединения для загрузки " + url + ": " + (e.message ?: "сеть недоступна"), e)
         }
         response.use { result ->
             if (!result.isSuccessful) {
-                throw TtsModelDownloadException("Сервер вернул HTTP " + result.code + " для " + url)
+                throw ModelDownloadException("Сервер вернул HTTP " + result.code + " для " + url)
             }
-            val body = result.body ?: throw TtsModelDownloadException("Пустой ответ сервера для " + url)
+            val body = result.body ?: throw ModelDownloadException("Пустой ответ сервера для " + url)
             val contentLength = body.contentLength()
             val total = when {
                 contentLength > 0 -> contentLength
@@ -152,7 +175,7 @@ class TtsModelDownloader(
                     if (parts.size <= strip) continue
                     val relativePath = parts.drop(strip).joinToString("/")
                     if (relativePath.contains("..")) {
-                        throw TtsModelDownloadException("Некорректный путь в архиве: " + entry.name)
+                        throw ModelDownloadException("Некорректный путь в архиве: " + entry.name)
                     }
                     val outFile = resolveInside(destinationCanonical, relativePath)
                     outFile.parentFile?.mkdirs()
@@ -173,13 +196,13 @@ class TtsModelDownloader(
         val rootPath = root.canonicalFile
         val candidate = File(rootPath, relativePath).canonicalFile
         if (candidate != rootPath && !candidate.path.startsWith(rootPath.path + File.separator)) {
-            throw TtsModelDownloadException("Некорректный путь в модели: " + relativePath)
+            throw ModelDownloadException("Некорректный путь в модели: " + relativePath)
         }
         return candidate
     }
 
     private fun replaceDirectory(staging: File, target: File) {
-        val parent = target.parentFile ?: throw TtsModelDownloadException("Не удалось определить каталог модели")
+        val parent = target.parentFile ?: throw ModelDownloadException("Не удалось определить каталог модели")
         val backup = File(parent, "." + target.name + ".old-" + System.nanoTime())
         var movedOld = false
         try {
@@ -192,7 +215,7 @@ class TtsModelDownloader(
             }
             if (!staging.renameTo(target)) {
                 if (movedOld && backup.exists()) backup.renameTo(target)
-                throw TtsModelDownloadException("Не удалось установить модель в " + target.absolutePath)
+                throw ModelDownloadException("Не удалось установить модель в " + target.absolutePath)
             }
             if (movedOld) backup.deleteRecursively()
         } catch (e: Exception) {
@@ -212,11 +235,5 @@ class TtsModelDownloader(
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
-
-        fun targetDirectory(option: TtsModelOption, modelsRoot: File): File = when (option.engine) {
-            TtsEngineKind.PIPER -> File(File(modelsRoot, "piper"), option.id)
-            TtsEngineKind.SUPERTONIC -> File(modelsRoot, "supertonic")
-            TtsEngineKind.NONE -> throw IllegalArgumentException("Для TtsEngineKind.NONE модель не требуется")
-        }
     }
 }

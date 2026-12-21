@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -24,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.fqinglars.hugin.audio.AudioDeviceOption
+import kotlin.math.roundToInt
 
 @Composable
 internal fun SectionTitle(text: String) {
@@ -152,6 +155,58 @@ internal fun DeviceRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun DownloadableModelStatus(
+    installed: Boolean,
+    installedText: String,
+    missingText: String,
+    downloading: Boolean,
+    progress: Float?,
+    error: String?,
+    downloadEnabled: Boolean,
+    downloadLabel: String,
+    onDownload: () -> Unit,
+) {
+    if (downloading) {
+        Text(
+            text = if (progress != null) {
+                "Загрузка… " + (progress * 100).roundToInt() + "%"
+            } else {
+                "Загрузка…"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (progress != null) {
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    } else if (installed) {
+        DeviceHint(installedText)
+    } else {
+        DeviceHint(missingText)
+        Button(
+            onClick = onDownload,
+            enabled = downloadEnabled,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text(downloadLabel)
+        }
+    }
+    error?.let { message ->
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.secondary,
+        )
     }
 }
 

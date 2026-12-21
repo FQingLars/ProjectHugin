@@ -23,6 +23,7 @@ import dev.fqinglars.hugin.agent.LlmProviderConfig
 import dev.fqinglars.hugin.agent.LlmRouter
 import dev.fqinglars.hugin.agent.PromptBuilder
 import dev.fqinglars.hugin.agent.SttConfig
+import dev.fqinglars.hugin.agent.SttEngine
 import dev.fqinglars.hugin.agent.SttEvent
 import dev.fqinglars.hugin.agent.ToolRegistry
 import dev.fqinglars.hugin.agent.TtsEngine
@@ -45,7 +46,10 @@ import dev.fqinglars.hugin.settings.SharedPreferencesSettingsStorage
 import dev.fqinglars.hugin.settings.TtsEngineKind
 import dev.fqinglars.hugin.stt.EndpointDetector
 import dev.fqinglars.hugin.stt.EndpointSignal
-import dev.fqinglars.hugin.stt.TOneSttEngine
+import dev.fqinglars.hugin.stt.SttEngineFactory
+import dev.fqinglars.hugin.stt.SttModelCatalog
+import dev.fqinglars.hugin.stt.SttModelLocator
+import dev.fqinglars.hugin.stt.SttModelOption
 import dev.fqinglars.hugin.tools.AndroidSystemTools
 import dev.fqinglars.hugin.tts.PiperTtsEngine
 import dev.fqinglars.hugin.tts.SupertonicTtsEngine
@@ -89,7 +93,7 @@ class VoiceSessionService : Service() {
     private var selectedInputDeviceId: Int? = null
     private var audioChannel: Channel<ByteArray>? = null
     private var endpointDetector: EndpointDetector? = null
-    private var sttEngine: TOneSttEngine? = null
+    private var sttEngine: SttEngine? = null
     private var ttsEngine: TtsEngine? = null
     private var runtime: HuginRuntime? = null
     private var sessionRegistry: ToolRegistry? = null
@@ -150,9 +154,12 @@ class VoiceSessionService : Service() {
             failAndStop("LLM не настроен — выберите провайдера и модель в настройках")
             return
         }
-        val sttModel = ModelLocator.tOneModel(this)
-        if (!sttModel.isFile) {
-            failAndStop("Модель T-One не найдена: " + sttModel.absolutePath)
+        val sttModel = selectedSttModel()
+        if (!SttModelLocator.isInstalled(this, sttModel)) {
+            failAndStop(
+                "Модель STT не найдена: " + sttModel.label +
+                    ". Скачайте её в настройках → «Распознавание речи».",
+            )
             return
         }
 
@@ -230,10 +237,13 @@ class VoiceSessionService : Service() {
 
     private fun startSttCollection() {
         val channel = audioChannel ?: return
-        val modelPath = ModelLocator.tOneModel(this)
+        val option = selectedSttModel()
         sttJob = serviceScope.launch(Dispatchers.Default) {
             try {
-                val engine = sttEngine ?: TOneSttEngine(modelPath).also { sttEngine = it }
+                val engine = sttEngine ?: SttEngineFactory.create(this@VoiceSessionService, option).also {
+                    sttEngine = it
+                    Log.i(TAG, "Using STT model " + option.id + " (" + option.engine.storageKey + ")")
+                }
                 engine.transcribe(channel.receiveAsFlow(), SttConfig(sampleRate = 16_000)).collect { event ->
                     withContext(Dispatchers.Main.immediate) { handleSttEvent(event) }
                 }
@@ -459,6 +469,13 @@ class VoiceSessionService : Service() {
         }
     }
 
+    private fun selectedSttModel(): SttModelOption {
+        val kind = settings.sttEngineKind()
+        val configured = SttModelCatalog.byId(settings.sttModelId(kind))
+            ?.takeIf { it.engine == kind }
+        return configured ?: SttModelCatalog.defaultFor(kind) ?: SttModelCatalog.models.first()
+    }
+
     private fun getRuntime(): HuginRuntime {
         runtime?.let { return it }
         return HuginRuntime(this).also { runtime = it }
@@ -650,7 +667,7 @@ class VoiceSessionService : Service() {
             VoiceSessionBus.finish(error = null)
         }
         serviceScope.cancel()
-        sttEngine?.let { runCatching { it.close() } }
+        (sttEngine as? Closeable)?.let { runCatching { it.close() } }
         sttEngine = null
         (ttsEngine as? Closeable)?.let { runCatching { it.close() } }
         ttsEngine = null
