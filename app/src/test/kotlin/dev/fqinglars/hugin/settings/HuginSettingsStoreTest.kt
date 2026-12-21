@@ -198,14 +198,23 @@ class HuginSettingsStoreTest {
 
     @Test
     fun `tts engine and piper voice persist with defaults`() {
-        assertEquals(TtsEngineKind.AUTO, store.ttsEngineKind())
+        assertEquals(TtsEngineKind.PIPER, store.ttsEngineKind())
         assertEquals("ru_RU-irina-medium", store.piperVoice())
 
-        store.saveTtsEngineKind(TtsEngineKind.PIPER)
+        store.saveTtsEngineKind(TtsEngineKind.SUPERTONIC)
         store.savePiperVoice("ru_RU-dmitri-medium")
         val reloaded = HuginSettingsStore(storage)
-        assertEquals(TtsEngineKind.PIPER, reloaded.ttsEngineKind())
+        assertEquals(TtsEngineKind.SUPERTONIC, reloaded.ttsEngineKind())
         assertEquals("ru_RU-dmitri-medium", reloaded.piperVoice())
+
+        store.saveTtsEngineKind(TtsEngineKind.NONE)
+        assertEquals(TtsEngineKind.NONE, HuginSettingsStore(storage).ttsEngineKind())
+
+        storage.putString("tts_engine", "auto")
+        assertEquals(TtsEngineKind.PIPER, HuginSettingsStore(storage).ttsEngineKind())
+
+        storage.putString("tts_engine", "unknown")
+        assertEquals(TtsEngineKind.PIPER, HuginSettingsStore(storage).ttsEngineKind())
 
         store.savePiperVoice("   ")
         assertEquals("ru_RU-irina-medium", HuginSettingsStore(storage).piperVoice())

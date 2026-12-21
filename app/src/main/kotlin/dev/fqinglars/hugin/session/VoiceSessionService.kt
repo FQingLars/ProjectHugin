@@ -163,7 +163,7 @@ class VoiceSessionService : Service() {
 
         sessionId = UUID.randomUUID().toString()
         sessionStartedAtMs = System.currentTimeMillis()
-        VoiceSessionBus.start(trigger, deviceName)
+        VoiceSessionBus.start(trigger, deviceName, sessionId)
         startPlaybackWorker()
         val error = startListening()
         if (error != null) {
@@ -466,23 +466,16 @@ class VoiceSessionService : Service() {
 
     private fun getOrCreateTts(): TtsEngine? {
         ttsEngine?.let { return it }
-        val kind = settings.ttsEngineKind()
-        if (kind != TtsEngineKind.SUPERTONIC) {
-            val piper = createPiperTts()
-            if (piper != null) {
-                ttsEngine = piper
-                return piper
-            }
-            if (kind == TtsEngineKind.PIPER) {
-                Log.w(TAG, "Piper недоступен, используется Supertonic")
-            }
+        val selected = when (settings.ttsEngineKind()) {
+            TtsEngineKind.NONE -> null
+            TtsEngineKind.PIPER -> createPiperTts()
+            TtsEngineKind.SUPERTONIC -> createSupertonicTts()
         }
-        val supertonic = createSupertonicTts()
-        if (supertonic != null) {
-            ttsEngine = supertonic
-            return supertonic
+        if (selected != null) {
+            ttsEngine = selected
+            return selected
         }
-        Log.w(TAG, "No TTS engine available")
+        Log.w(TAG, "TTS is disabled or selected model is not installed")
         return null
     }
 
@@ -506,8 +499,8 @@ class VoiceSessionService : Service() {
 
     private fun createSupertonicTts(): SupertonicTtsEngine? {
         val dir = ModelLocator.supertonicOnnxDir(this)
-        val style = ModelLocator.supertonicVoiceStyle(this, "M1")
-        if (!File(dir, "tts.json").isFile || !style.isFile) {
+        val style = ModelLocator.supertonicVoiceStyle(this, ModelLocator.SUPERTONIC_STYLE)
+        if (!ModelLocator.supertonicAvailable(this)) {
             Log.w(TAG, "Supertonic models not found in " + dir.absolutePath)
             return null
         }

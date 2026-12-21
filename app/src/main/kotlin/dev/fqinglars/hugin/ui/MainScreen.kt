@@ -24,12 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.fqinglars.hugin.session.SessionHistoryEntry
-import dev.fqinglars.hugin.session.VoiceSessionPhase
 import dev.fqinglars.hugin.session.VoiceSessionState
-import dev.fqinglars.hugin.session.VoiceTrigger
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -43,6 +42,8 @@ fun MainScreen(
     pipelineEnabled: Boolean,
     onStartSession: () -> Unit,
     onStopSession: () -> Unit,
+    onOpenChat: (String) -> Unit,
+    onOpenActiveSession: () -> Unit,
     onOpenSettings: () -> Unit,
     onDeleteHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -87,13 +88,20 @@ fun MainScreen(
         }
 
         item {
-            SessionCard(
-                state = state,
-                inAppEnabled = inAppEnabled,
-                pipelineEnabled = pipelineEnabled,
-                onStart = onStartSession,
-                onStop = onStopSession,
-            )
+            if (state.running) {
+                ActiveSessionCard(
+                    state = state,
+                    onOpenActiveSession = onOpenActiveSession,
+                    onStop = onStopSession,
+                )
+            } else {
+                NewSessionCard(
+                    inAppEnabled = inAppEnabled,
+                    pipelineEnabled = pipelineEnabled,
+                    error = state.error,
+                    onStart = onStartSession,
+                )
+            }
         }
 
         item {
@@ -104,7 +112,7 @@ fun MainScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "ИСТОРИЯ СЕССИЙ",
+                    text = "ИСТОРИЯ ЧАТОВ",
                     style = MaterialTheme.typography.labelLarge,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -129,14 +137,18 @@ fun MainScreen(
         if (history.isEmpty()) {
             item {
                 Text(
-                    text = "Пока нет завершённых сессий. Запустите голосовую сессию — распознанная фраза и ответ появятся здесь.",
+                    text = "Пока нет чатов. Нажмите «Новая сессия» — распознанные фразы и ответы появятся здесь.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         } else {
             items(history, key = { it.id }) { entry ->
-                HistoryCard(entry = entry, onDelete = { onDeleteHistory(entry.id) })
+                ChatHistoryRow(
+                    entry = entry,
+                    onClick = { onOpenChat(entry.id) },
+                    onDelete = { onDeleteHistory(entry.id) },
+                )
             }
         }
 
@@ -145,11 +157,55 @@ fun MainScreen(
 }
 
 @Composable
-private fun SessionCard(
-    state: VoiceSessionState,
+private fun NewSessionCard(
     inAppEnabled: Boolean,
     pipelineEnabled: Boolean,
+    error: String?,
     onStart: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(
+            onClick = onStart,
+            enabled = inAppEnabled && pipelineEnabled,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Новая сессия")
+        }
+        if (!inAppEnabled) {
+            Text(
+                text = "Кнопка запуска отключена в настройках → «Триггеры».",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (!pipelineEnabled) {
+            Text(
+                text = "Выберите провайдера и модель LLM в настройках — без этого голосовой цикл недоступен.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        error?.takeIf { it.isNotBlank() }?.let { message ->
+            Text(
+                text = "Ошибка: " + message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveSessionCard(
+    state: VoiceSessionState,
+    onOpenActiveSession: () -> Unit,
     onStop: () -> Unit,
 ) {
     Column(
@@ -160,121 +216,86 @@ private fun SessionCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (state.running) {
+        Text(
+            text = "Сессия активна · " + state.phase.label,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        if (state.phase == dev.fqinglars.hugin.session.VoiceSessionPhase.LISTENING) {
             Text(
-                text = "Сессия активна · " + state.phase.label,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            if (state.phase == VoiceSessionPhase.LISTENING) {
-                Text(
-                    text = "Говорите — после ответа сессия снова начнёт слушать. Остановить можно кнопкой или паузой 10 секунд.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            state.partialTranscript?.let { partial ->
-                Text(
-                    text = "Распознаётся: " + partial,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            state.transcript?.let { transcript ->
-                Text(
-                    text = "Вы: " + transcript,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            state.assistantText?.let { answer ->
-                Text(
-                    text = "Hugin: " + answer,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Text(
-                text = "Вход: " + (state.inputDeviceName ?: "Авто") +
-                    " · чанков: " + state.chunksCaptured +
-                    " · " + state.bytesCaptured + " Б",
+                text = "Говорите — после ответа сессия снова начнёт слушать. Остановить можно кнопкой или паузой 10 секунд.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(
-                onClick = onStop,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
-            ) {
-                Text("Остановить")
-            }
-        } else {
-            Text(
-                text = "Голос: локальный T-One STT → LLM → инструменты MCP → локальный Supertonic TTS. Сессия продолжается после каждого ответа.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = onStart,
-                enabled = inAppEnabled && pipelineEnabled,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text("Запустить сессию")
-            }
-            if (!inAppEnabled) {
-                Text(
-                    text = "Кнопка запуска отключена в настройках → «Триггеры».",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else if (!pipelineEnabled) {
-                Text(
-                    text = "Выберите провайдера и модель LLM в настройках — без этого голосовой цикл недоступен.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            state.error?.takeIf { it.isNotBlank() }?.let { error ->
-                Text(
-                    text = "Ошибка: " + error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-            }
+        }
+        Button(
+            onClick = onOpenActiveSession,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Открыть текущую сессию")
+        }
+        Button(
+            onClick = onStop,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary,
+            ),
+        ) {
+            Text("Остановить")
         }
     }
 }
 
 @Composable
-private fun HistoryCard(entry: SessionHistoryEntry, onDelete: () -> Unit) {
+private fun ChatHistoryRow(
+    entry: SessionHistoryEntry,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = formatTimestamp(entry.startedAtMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = entry.displayTitle(),
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                val trigger = VoiceTrigger.fromName(entry.trigger)?.displayName
-                val device = entry.inputDeviceName
-                val meta = listOfNotNull(trigger, device?.let { "вход: " + it }).joinToString(" · ")
-                if (meta.isNotBlank()) {
+                val turns = entry.allTurns()
+                val meta = buildString {
+                    append(formatTimestamp(entry.startedAtMs))
+                    if (turns.isNotEmpty()) {
+                        append(" · сообщений: ").append(turns.size)
+                    }
+                    entry.inputDeviceName?.takeIf { it.isNotBlank() }?.let {
+                        append(" · вход: ").append(it)
+                    }
+                }
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val preview = entry.previewText()
+                if (preview.isNotBlank()) {
                     Text(
-                        text = meta,
+                        text = preview,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -288,33 +309,10 @@ private fun HistoryCard(entry: SessionHistoryEntry, onDelete: () -> Unit) {
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
-        entry.allTurns().forEach { turn ->
-            if (turn.transcript.isNotBlank()) {
-                Text(
-                    text = "Вы: " + turn.transcript,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            turn.assistantText?.takeIf { it.isNotBlank() }?.let { answer ->
-                Text(
-                    text = "Hugin: " + answer,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-        entry.error?.takeIf { it.isNotBlank() }?.let { error ->
-            Text(
-                text = "Ошибка: " + error,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-            )
-        }
     }
 }
 
-private fun formatTimestamp(ms: Long): String {
+internal fun formatTimestamp(ms: Long): String {
     val formatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.getDefault())
     return Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(formatter)
 }

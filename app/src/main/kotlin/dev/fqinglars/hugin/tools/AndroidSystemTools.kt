@@ -11,6 +11,7 @@ import dev.fqinglars.hugin.agent.ToolHandler
 import dev.fqinglars.hugin.agent.ToolRegistry
 import dev.fqinglars.hugin.agent.ToolSpec
 import dev.fqinglars.hugin.system.HuginAccessibilityService
+import dev.fqinglars.hugin.system.UiObservationFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -52,8 +53,10 @@ class AndroidSystemTools(context: Context) {
         registry.register(
             ToolSpec(
                 name = "system.control",
-                description = "Управление телефоном: тапы, свайпы, нажатие по тексту, ввод текста, кнопки home/back/recents, " +
-                    "шторка уведомлений, быстрые настройки, блокировка, скриншот, открытие URL/приложения/настроек. " +
+                description = "Низкоуровневое управление телефоном: тапы, свайпы, нажатие по тексту, ввод текста, " +
+                    "кнопки home/back/recents, шторка уведомлений, быстрые настройки, блокировка, скриншот, " +
+                    "открытие URL/приложения/настроек. Для управления интерфейсом предпочитай ui.observe + ui.act " +
+                    "по node_id; координатные тапы используй, когда семантический узел недоступен. " +
                     "Для жестов и ввода требуется включённый Hugin в «Специальных возможностях» (AccessibilityService); " +
                     "без него часть действий пробуется через mksh (/system/bin/sh) и может быть отклонена системой.",
                 inputSchema = schema(
@@ -84,6 +87,51 @@ class AndroidSystemTools(context: Context) {
                 ),
             ),
             ToolHandler { arguments -> control(arguments) },
+        )
+
+        registry.register(
+            ToolSpec(
+                name = "ui.observe",
+                description = "Семантический снимок активного экрана: дерево доступности с node_id, текстом, описанием, " +
+                    "флагами (clickable/editable/scrollable/checked/focused) и границами. Сначала вызови ui.observe, " +
+                    "затем действуй по node_id через ui.act. Требуется включённый Hugin в «Специальных возможностях».",
+                inputSchema = schema(
+                    properties = buildJsonObject {
+                        putJsonObject("max_nodes") {
+                            put("type", "integer")
+                            put("description", "Максимум узлов в снимке, 1–250 (по умолчанию 120)")
+                        }
+                    },
+                    required = emptyList(),
+                ),
+            ),
+            ToolHandler { arguments -> observeUi(arguments) },
+        )
+
+        registry.register(
+            ToolSpec(
+                name = "ui.act",
+                description = "Действие по node_id из последнего ui.observe: click, long_click, focus, set_text, " +
+                    "scroll_forward, scroll_backward. Если интерфейс изменился и node_id устарел, вызови ui.observe заново.",
+                inputSchema = schema(
+                    properties = buildJsonObject {
+                        putJsonObject("node_id") {
+                            put("type", "string")
+                            put("description", "Идентификатор узла из ui.observe, например n3")
+                        }
+                        putJsonObject("action") {
+                            put("type", "string")
+                            put("description", "Действие: click, long_click, focus, set_text, scroll_forward, scroll_backward")
+                        }
+                        putJsonObject("text") {
+                            put("type", "string")
+                            put("description", "Новый текст для action=set_text")
+                        }
+                    },
+                    required = listOf("node_id", "action"),
+                ),
+            ),
+            ToolHandler { arguments -> actOnUi(arguments) },
         )
 
         registry.register(
@@ -138,6 +186,47 @@ class AndroidSystemTools(context: Context) {
         )
     }
 
+    private suspend fun observeUi(arguments: JsonObject): ToolCallResult {
+        val access = HuginAccessibilityService.instance
+            ?: return ToolCallResult.Failure("ui.observe недоступен: AccessibilityService не включён. " + accessHint())
+        val maxNodes = ((arguments["max_nodes"] as? JsonPrimitive)?.intOrNull ?: 120).coerceIn(1, 250)
+        val observation = access.observe(maxNodes)
+            ?: return ToolCallResult.Failure(
+                "Не удалось получить дерево активного окна: окно недоступно или доступ ограничен. " + accessHint(),
+            )
+        return ToolCallResult.Success(UiObservationFormatter.format(observation))
+    }
+
+    private suspend fun actOnUi(arguments: JsonObject): ToolCallResult {
+        val access = HuginAccessibilityService.instance
+            ?: return ToolCallResult.Failure("ui.act недоступен: AccessibilityService не включён. " + accessHint())
+        val nodeId = arguments.stringArg("node_id")?.trim().orEmpty()
+        if (nodeId.isEmpty()) throw IllegalArgumentException("node_id is required")
+        val action = arguments.stringArg("action")?.trim()?.lowercase().orEmpty()
+        if (action.isEmpty()) throw IllegalArgumentException("action is required")
+        val staleHint = " Возможно, интерфейс изменился — вызови ui.observe и повтори действие с новым node_id."
+        val done = when (action) {
+            "click" -> access.clickNode(nodeId)
+            "long_click" -> access.longClickNode(nodeId)
+            "focus" -> access.focusNode(nodeId)
+            "set_text" -> {
+                val text = arguments.stringArg("text") ?: throw IllegalArgumentException("text is required for set_text")
+                access.setTextNode(nodeId, text)
+            }
+            "scroll_forward" -> access.scrollNode(nodeId, forward = true)
+            "scroll_backward" -> access.scrollNode(nodeId, forward = false)
+            else -> throw IllegalArgumentException(
+                "Неизвестное действие ui.act: " + action +
+                    " (доступны click, long_click, focus, set_text, scroll_forward, scroll_backward)",
+            )
+        }
+        return if (done) {
+            ToolCallResult.Success("Выполнено: " + action + " по " + nodeId)
+        } else {
+            ToolCallResult.Failure("Не удалось выполнить " + action + " по node_id=" + nodeId + "." + staleHint)
+        }
+    }
+
     private suspend fun runShell(arguments: JsonObject): ToolCallResult = withContext(Dispatchers.IO) {
         val command = arguments.stringArg("command")?.trim().orEmpty()
         if (command.isEmpty()) throw IllegalArgumentException("command is required")
@@ -168,7 +257,8 @@ class AndroidSystemTools(context: Context) {
         return when (action) {
             "status" -> ToolCallResult.Success(
                 if (access != null) {
-                    "AccessibilityService подключён: доступны тапы, свайпы, click_text, input_text и глобальные действия."
+                    "AccessibilityService подключён: доступны ui.observe, ui.act по node_id, тапы, свайпы, click_text, " +
+                        "input_text и глобальные действия."
                 } else {
                     "AccessibilityService не включён: включите Hugin в Настройки → Специальные возможности. " +
                         "system.shell (mksh) работает и без него."
@@ -343,7 +433,7 @@ class AndroidSystemTools(context: Context) {
     }
 
     private fun accessHint(): String =
-        "Включите Hugin в Настройки → Специальные возможности (AccessibilityService) для тапов, свайпов и ввода."
+        "Включите Hugin в Настройки → Специальные возможности (AccessibilityService) для ui.observe, ui.act, тапов, свайпов и ввода."
 
     private fun openUrl(rawUrl: String): ToolCallResult {
         val url = rawUrl.trim()

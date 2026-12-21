@@ -32,6 +32,7 @@ object VoiceSessionTransitions {
 
 data class VoiceSessionState(
     val phase: VoiceSessionPhase = VoiceSessionPhase.IDLE,
+    val sessionId: String? = null,
     val trigger: VoiceTrigger? = null,
     val inputDeviceName: String? = null,
     val chunksCaptured: Long = 0,
@@ -50,12 +51,17 @@ class VoiceSessionStateMachine {
     private val mutableState = MutableStateFlow(VoiceSessionState())
     val state: StateFlow<VoiceSessionState> = mutableState.asStateFlow()
 
-    fun start(trigger: VoiceTrigger, inputDeviceName: String): VoiceSessionState = synchronized(lock) {
+    fun start(
+        trigger: VoiceTrigger,
+        inputDeviceName: String,
+        sessionId: String? = null,
+    ): VoiceSessionState = synchronized(lock) {
         val current = mutableState.value
         require(current.phase == VoiceSessionPhase.IDLE) { "Session is already running" }
         VoiceSessionTransitions.requireTransition(current.phase, VoiceSessionPhase.LISTENING)
         val updated = VoiceSessionState(
             phase = VoiceSessionPhase.LISTENING,
+            sessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() },
             trigger = trigger,
             inputDeviceName = inputDeviceName,
         )
@@ -97,6 +103,7 @@ class VoiceSessionStateMachine {
         val current = mutableState.value
         val updated = current.copy(
             phase = VoiceSessionPhase.IDLE,
+            sessionId = null,
             trigger = null,
             inputDeviceName = null,
             chunksCaptured = 0,
@@ -151,7 +158,11 @@ object VoiceSessionBus {
     private val machine = VoiceSessionStateMachine()
     val state: StateFlow<VoiceSessionState> = machine.state
 
-    fun start(trigger: VoiceTrigger, inputDeviceName: String): VoiceSessionState = machine.start(trigger, inputDeviceName)
+    fun start(
+        trigger: VoiceTrigger,
+        inputDeviceName: String,
+        sessionId: String? = null,
+    ): VoiceSessionState = machine.start(trigger, inputDeviceName, sessionId)
 
     fun transitionTo(phase: VoiceSessionPhase): VoiceSessionState = machine.transitionTo(phase)
 

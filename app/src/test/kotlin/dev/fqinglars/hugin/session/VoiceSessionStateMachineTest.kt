@@ -29,6 +29,15 @@ class VoiceSessionStateMachineTest {
     }
 
     @Test
+    fun `session id is available while running and cleared on finish`() {
+        val started = machine.start(VoiceTrigger.IN_APP_BUTTON, "Авто", " session-42 ")
+        assertEquals("session-42", started.sessionId)
+        assertEquals("session-42", machine.transitionTo(VoiceSessionPhase.THINKING).sessionId)
+        val finished = machine.finish()
+        assertNull(finished.sessionId)
+    }
+
+    @Test
     fun `progress accumulates only while running`() {
         assertEquals(0, machine.updateProgress(1, 100).chunksCaptured)
 

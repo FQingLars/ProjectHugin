@@ -1,5 +1,6 @@
 package dev.fqinglars.hugin.ui
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,23 +17,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,24 +39,29 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.fqinglars.hugin.audio.AudioDeviceOption
 import dev.fqinglars.hugin.audio.AudioDeviceSelection
 import dev.fqinglars.hugin.audio.AudioDeviceSource
 import dev.fqinglars.hugin.llm.LlmProviderCatalog
-import dev.fqinglars.hugin.llm.LlmProviderPreset
 import dev.fqinglars.hugin.llm.ModelCatalogClient
 import dev.fqinglars.hugin.llm.ModelOption
-import dev.fqinglars.hugin.mcp.InstalledMcpPlugin
-import dev.fqinglars.hugin.mcp.McpPluginCatalog
-import dev.fqinglars.hugin.mcp.McpPluginManifest
 import dev.fqinglars.hugin.models.ModelLocator
 import dev.fqinglars.hugin.settings.HuginSettingsStore
 import dev.fqinglars.hugin.settings.TriggerType
 import dev.fqinglars.hugin.settings.TtsEngineKind
+import dev.fqinglars.hugin.tts.TtsModelCatalog
+import dev.fqinglars.hugin.tts.TtsModelDownloader
+import dev.fqinglars.hugin.tts.TtsModelOption
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.UUID
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private enum class SettingsTab { GENERAL, MCP }
 
 @Composable
 fun SettingsScreen(
@@ -70,18 +73,15 @@ fun SettingsScreen(
     onOpenAccessibilitySettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    var activeTabName by rememberSaveable { mutableStateOf(SettingsTab.GENERAL.name) }
+    val activeTab = SettingsTab.entries.firstOrNull { it.name == activeTabName } ?: SettingsTab.GENERAL
+    val scrollState = rememberScrollState()
+
     var triggers by remember { mutableStateOf(settings.triggerSettings()) }
     var preferredInput by remember { mutableStateOf(settings.preferredInputDeviceId()) }
     var preferredOutput by remember { mutableStateOf(settings.preferredOutputDeviceId()) }
     var inputDevices by remember { mutableStateOf(audioSource.inputDevices()) }
     var outputDevices by remember { mutableStateOf(audioSource.outputDevices()) }
-
-    val pluginCatalog = remember { McpPluginCatalog.load(context) }
-    var installedPlugins by remember { mutableStateOf(settings.installedMcpPlugins()) }
-    var customName by remember { mutableStateOf("") }
-    var customNamespace by remember { mutableStateOf("") }
-    var customUrl by remember { mutableStateOf("") }
-    var customToken by remember { mutableStateOf("") }
 
     val initialProviderId = settings.selectedProviderId()
         ?: settings.llmSettings()?.providerId
@@ -97,61 +97,74 @@ fun SettingsScreen(
     var modelQuery by remember { mutableStateOf("") }
     var providerExpanded by remember { mutableStateOf(false) }
     var modelExpanded by remember { mutableStateOf(false) }
+    var lastProvider by remember { mutableStateOf(providerId) }
+    var lastRequested by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val storedPiperVoice = settings.piperVoice()
     var ttsKind by remember { mutableStateOf(settings.ttsEngineKind()) }
-    var piperVoice by remember { mutableStateOf(settings.piperVoice()) }
-    var ttsVoiceExpanded by remember { mutableStateOf(false) }
-    val piperVoices = remember {
-        listOf(
-            "ru_RU-irina-medium" to "Ирина (женский)",
-            "ru_RU-dmitri-medium" to "Дмитрий (мужской)",
-        )
+    var piperVoice by remember {
+        mutableStateOf(TtsModelCatalog.byId(storedPiperVoice)?.id ?: ModelLocator.DEFAULT_PIPER_VOICE)
     }
-    val piperFiles = remember(piperVoice) { ModelLocator.piperModel(context, piperVoice) }
+    var ttsEngineExpanded by remember { mutableStateOf(false) }
+    var ttsModelExpanded by remember { mutableStateOf(false) }
+    var downloadingModelId by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+    var installedVersion by remember { mutableStateOf(0) }
+    val downloader = remember { TtsModelDownloader() }
     val modelClient = remember { ModelCatalogClient() }
     val scope = rememberCoroutineScope()
 
-    fun startModelLoad() {
-        val baseUrl = (if (preset.isCustom) customBaseUrl.trim() else preset.baseUrl).trim()
-        if (baseUrl.isEmpty()) {
-            modelError = "Укажите Base URL провайдера"
-            return
-        }
-        if (modelLoading) return
-        modelLoading = true
-        modelError = null
-        val key = apiKey.trim()
-        val requestedProvider = providerId
-        scope.launch {
-            try {
-                val loaded = modelClient.listModels(baseUrl, key)
-                if (providerId == requestedProvider) models = loaded
-            } catch (e: Exception) {
-                if (providerId == requestedProvider) {
-                    modelError = e.message ?: "Не удалось загрузить список моделей"
-                    if (models.isEmpty()) {
-                        models = preset.defaultModels.map { ModelOption(it) }
-                    }
-                }
-            } finally {
-                if (providerId == requestedProvider) modelLoading = false
-            }
-        }
+    LaunchedEffect(activeTab) {
+        scrollState.scrollTo(0)
     }
 
-    LaunchedEffect(providerId) {
-        models = preset.defaultModels.map { ModelOption(it) }
+    LaunchedEffect(providerId, apiKey) {
+        val providerChanged = lastProvider != providerId
+        if (providerChanged) {
+            lastProvider = providerId
+            lastRequested = null
+            models = preset.defaultModels.map { ModelOption(it) }
+            modelError = null
+            modelQuery = ""
+            modelExpanded = false
+            modelLoading = false
+        }
+        if (preset.isCustom) {
+            modelLoading = false
+            return@LaunchedEffect
+        }
+        val key = apiKey.trim()
+        if (preset.requiresApiKey && key.isEmpty()) {
+            lastRequested = null
+            modelError = "Введите API-ключ — модели загрузятся автоматически"
+            modelLoading = false
+            return@LaunchedEffect
+        }
+        val request = providerId to key
+        if (lastRequested == request) return@LaunchedEffect
+        if (!providerChanged) delay(600)
+        lastRequested = request
+        val requestedProvider = providerId
+        val baseUrl = preset.baseUrl.trim()
+        modelLoading = true
         modelError = null
-        modelQuery = ""
-        modelLoading = false
-        val key = settings.apiKeyFor(providerId).trim()
-        val canAutoLoad = !preset.isCustom && (
-            !preset.requiresApiKey || key.isNotBlank() ||
-                providerId == "opencode" || providerId == "opencode_go" || providerId == "openrouter"
-            )
-        if (canAutoLoad) {
-            startModelLoad()
-        } else if (preset.requiresApiKey && key.isBlank()) {
-            modelError = "Введите API-ключ и нажмите «Загрузить модели»"
+        try {
+            val loaded = modelClient.listModels(baseUrl, key)
+            if (providerId == requestedProvider && apiKey.trim() == key) {
+                models = loaded
+            }
+        } catch (e: Exception) {
+            if (providerId == requestedProvider && apiKey.trim() == key) {
+                modelError = e.message ?: "Не удалось загрузить список моделей"
+                if (models.isEmpty()) {
+                    models = preset.defaultModels.map { ModelOption(it) }
+                }
+            }
+        } finally {
+            if (providerId == requestedProvider && apiKey.trim() == key) {
+                modelLoading = false
+            }
         }
     }
 
@@ -205,10 +218,23 @@ fun SettingsScreen(
         modelError = null
     }
 
+    val ttsModels = remember(ttsKind) { TtsModelCatalog.forEngine(ttsKind) }
+    val selectedTtsModel = remember(ttsKind, piperVoice) {
+        when (ttsKind) {
+            TtsEngineKind.PIPER -> TtsModelCatalog.byId(piperVoice)
+                ?: TtsModelCatalog.defaultFor(TtsEngineKind.PIPER)
+            TtsEngineKind.SUPERTONIC -> TtsModelCatalog.defaultFor(TtsEngineKind.SUPERTONIC)
+            TtsEngineKind.NONE -> null
+        }
+    }
+    val selectedModelInstalled = remember(selectedTtsModel?.id, ttsKind, installedVersion) {
+        selectedTtsModel?.let { isModelInstalled(context, it) } ?: false
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -237,32 +263,46 @@ fun SettingsScreen(
                     letterSpacing = 3.sp,
                 )
                 Text(
-                    text = "LLM, MCP-плагины, триггеры и звук",
+                    text = "LLM, озвучка, триггеры и звук",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsTabChip(
+                text = "ОСНОВНЫЕ",
+                selected = activeTab == SettingsTab.GENERAL,
+                modifier = Modifier.weight(1f),
+                onClick = { activeTabName = SettingsTab.GENERAL.name },
+            )
+            SettingsTabChip(
+                text = "БРАУЗЕР MCP",
+                selected = activeTab == SettingsTab.MCP,
+                modifier = Modifier.weight(1f),
+                onClick = { activeTabName = SettingsTab.MCP.name },
+            )
+        }
+
+        if (activeTab == SettingsTab.MCP) {
+            McpBrowserTab(settings)
+            Spacer(Modifier.height(16.dp))
+            return@Column
+        }
+
         Spacer(Modifier.height(4.dp))
         SectionTitle("ПРОВАЙДЕР LLM")
 
         Box(modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+            DropdownField(
+                label = "Провайдер",
+                value = preset.name,
                 onClick = { providerExpanded = true },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Провайдер",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(text = preset.name, style = MaterialTheme.typography.bodyLarge)
-                }
-                Text("▾", style = MaterialTheme.typography.bodyLarge)
-            }
+            )
             DropdownMenu(
                 expanded = providerExpanded,
                 onDismissRequest = { providerExpanded = false },
@@ -319,12 +359,12 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            OutlinedButton(
-                onClick = { startModelLoad() },
-                enabled = !modelLoading,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(if (modelLoading) "Загрузка…" else "Загрузить модели")
+            if (modelLoading) {
+                Text(
+                    text = "Загрузка…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -352,18 +392,11 @@ fun SettingsScreen(
             ?: "Выберите модель"
 
         Box(modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+            DropdownField(
+                label = "Модель",
+                value = selectedLabel,
                 onClick = { if (visibleModels.isNotEmpty()) modelExpanded = true },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    text = selectedLabel,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                Text("▾", style = MaterialTheme.typography.bodyLarge)
-            }
+            )
             DropdownMenu(
                 expanded = modelExpanded,
                 onDismissRequest = { modelExpanded = false },
@@ -422,7 +455,7 @@ fun SettingsScreen(
             text = if (resolved != null) {
                 "Готово: " + resolved.model + " · " + resolved.baseUrl
             } else if (selectedModel == null) {
-                "Выберите модель, чтобы включить голосовой цикл. Без LLM сессия только записывает звук."
+                "Выберите модель, чтобы включить голосовой цикл."
             } else {
                 "Укажите Base URL и API-ключ, чтобы включить голосовой цикл."
             },
@@ -432,157 +465,142 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(8.dp))
         SectionTitle("ОЗВУЧКА (TTS)")
-        DeviceHint("Piper — лёгкий быстрый русский голос (модель ~63 МБ, 22 кГц). Supertonic — запасной вариант (380 МБ).")
-        TtsEngineKind.entries.forEach { kind ->
-            DeviceRow(
-                title = kind.label,
-                subtitle = "",
-                selected = ttsKind == kind,
-                onClick = {
-                    ttsKind = kind
-                    settings.saveTtsEngineKind(kind)
-                },
+        DeviceHint("Модели TTS не входят в APK — выберите движок и модель и скачайте её из интернета.")
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            DropdownField(
+                label = "Движок TTS",
+                value = ttsKind.label,
+                onClick = { ttsEngineExpanded = true },
             )
-        }
-        if (ttsKind != TtsEngineKind.SUPERTONIC) {
-            val selectedVoiceLabel = piperVoices.firstOrNull { it.first == piperVoice }?.second ?: piperVoice
-            Box(modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { ttsVoiceExpanded = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Голос Piper",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(text = selectedVoiceLabel, style = MaterialTheme.typography.bodyLarge)
-                    }
-                    Text("▾", style = MaterialTheme.typography.bodyLarge)
+            DropdownMenu(
+                expanded = ttsEngineExpanded,
+                onDismissRequest = { ttsEngineExpanded = false },
+            ) {
+                TtsEngineKind.entries.forEach { kind ->
+                    DropdownMenuItem(
+                        text = { Text(kind.label) },
+                        onClick = {
+                            ttsKind = kind
+                            settings.saveTtsEngineKind(kind)
+                            ttsEngineExpanded = false
+                            ttsModelExpanded = false
+                            downloadError = null
+                            downloadProgress = null
+                        },
+                    )
                 }
+            }
+        }
+
+        if (ttsKind == TtsEngineKind.NONE) {
+            DeviceHint("Озвучка отключена: ответы будут только текстом.")
+        } else if (selectedTtsModel != null) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                DropdownField(
+                    label = "Модель TTS",
+                    value = selectedTtsModel.label,
+                    onClick = { if (ttsModels.isNotEmpty()) ttsModelExpanded = true },
+                )
                 DropdownMenu(
-                    expanded = ttsVoiceExpanded,
-                    onDismissRequest = { ttsVoiceExpanded = false },
+                    expanded = ttsModelExpanded,
+                    onDismissRequest = { ttsModelExpanded = false },
                 ) {
-                    piperVoices.forEach { (id, label) ->
+                    ttsModels.forEach { option ->
                         DropdownMenuItem(
-                            text = { Text(label) },
+                            text = {
+                                Text(option.label + " · " + TtsModelCatalog.formatSize(option.sizeBytes))
+                            },
                             onClick = {
-                                piperVoice = id
-                                settings.savePiperVoice(id)
-                                ttsVoiceExpanded = false
+                                if (ttsKind == TtsEngineKind.PIPER) {
+                                    piperVoice = option.id
+                                    settings.savePiperVoice(option.id)
+                                }
+                                ttsModelExpanded = false
+                                downloadError = null
+                                downloadProgress = null
                             },
                         )
                     }
                 }
             }
-            DeviceHint(
-                if (piperFiles.isAvailable) {
-                    "Модель Piper найдена: " + piperFiles.model.name
+            DeviceHint(selectedTtsModel.description + " · " + TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes))
+            if (downloadingModelId == selectedTtsModel.id) {
+                val progress = downloadProgress
+                Text(
+                    text = if (progress != null) {
+                        "Загрузка… " + (progress * 100).roundToInt() + "%"
+                    } else {
+                        "Загрузка…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 } else {
-                    "Модель Piper не найдена (" + piperFiles.model.absolutePath + ") — будет использован Supertonic, пока модель не загружена."
-                },
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-        SectionTitle("MCP-ПЛАГИНЫ")
-        DeviceHint("Плагины можно устанавливать и отключать. Инструменты включённых плагинов подключаются к агенту при старте голосовой сессии. Для сервера на компьютере используйте adb reverse или LAN-адрес.")
-        if (installedPlugins.isEmpty()) {
-            DeviceHint("Установленных MCP-плагинов пока нет — доступны только инструменты памяти Munin.")
-        }
-        installedPlugins.forEach { plugin ->
-            key(plugin.id) {
-                InstalledPluginCard(
-                    plugin = plugin,
-                    onToggle = { enabled ->
-                        installedPlugins = settings.setMcpPluginEnabled(plugin.id, enabled)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            } else if (selectedModelInstalled) {
+                DeviceHint("Модель установлена: " + selectedTtsModel.id)
+            } else {
+                DeviceHint(
+                    "Модель не установлена. Скачайте её (" + TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes) + ").",
+                )
+                Button(
+                    onClick = {
+                        val option = selectedTtsModel
+                        if (downloadingModelId != null) return@Button
+                        downloadingModelId = option.id
+                        downloadProgress = 0f
+                        downloadError = null
+                        scope.launch {
+                            try {
+                                downloader.download(option, ModelLocator.modelsRoot(context)) { downloaded, total ->
+                                    withContext(Dispatchers.Main.immediate) {
+                                        downloadProgress = if (total > 0) {
+                                            (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                }
+                                installedVersion++
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                downloadError = e.message ?: "Не удалось скачать модель"
+                            } finally {
+                                downloadingModelId = null
+                                downloadProgress = null
+                            }
+                        }
                     },
-                    onUrlChange = { url ->
-                        installedPlugins = settings.updateMcpPlugin(plugin.copy(url = url))
-                    },
-                    onTokenChange = { token ->
-                        installedPlugins = settings.updateMcpPlugin(plugin.copy(authToken = token))
-                    },
-                    onRemove = {
-                        installedPlugins = settings.uninstallMcpPlugin(plugin.id)
-                    },
+                    enabled = downloadingModelId == null,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Скачать модель (" + TtsModelCatalog.formatSize(selectedTtsModel.sizeBytes) + ")")
+                }
+            }
+            downloadError?.let { error ->
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
                 )
             }
-        }
-        pluginCatalog.forEach { manifest ->
-            val installed = installedPlugins.any { it.id == manifest.id }
-            if (!installed) {
-                AvailablePluginCard(
-                    manifest = manifest,
-                    onInstall = { installedPlugins = settings.installMcpPlugin(manifest) },
-                )
-            }
-        }
-
-        SectionTitle("СВОЙ MCP-ПЛАГИН")
-        DeviceHint("Дополнить набор: укажите Streamable HTTP URL сервера MCP и неймспейс инструментов.")
-        OutlinedTextField(
-            value = customName,
-            onValueChange = { customName = it },
-            label = { Text("Название") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = customNamespace,
-            onValueChange = { customNamespace = it },
-            label = { Text("Неймспейс инструментов") },
-            placeholder = { Text("например, papers") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = customUrl,
-            onValueChange = { customUrl = it },
-            label = { Text("URL MCP (Streamable HTTP)") },
-            placeholder = { Text("http://host:8765/mcp") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = customToken,
-            onValueChange = { customToken = it },
-            label = { Text("Токен (необязательно)") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
-            onClick = {
-                val plugin = InstalledMcpPlugin(
-                    id = "custom-" + UUID.randomUUID().toString().take(8),
-                    name = customName.trim(),
-                    description = "Пользовательский MCP-сервер",
-                    namespace = customNamespace.trim(),
-                    url = customUrl.trim(),
-                    authToken = customToken.trim(),
-                    enabled = true,
-                    requiresToken = true,
-                )
-                installedPlugins = settings.updateMcpPlugin(plugin)
-                customName = ""
-                customNamespace = ""
-                customUrl = ""
-                customToken = ""
-            },
-            enabled = customName.isNotBlank() && customNamespace.isNotBlank() && customUrl.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            Text("Установить MCP-плагин")
         }
 
         Spacer(Modifier.height(8.dp))
         SectionTitle("УПРАВЛЕНИЕ ТЕЛЕФОНОМ")
-        DeviceHint("Ассистент может выполнять команды через system.shell (mksh) и системные действия через system.control. Для тапов, свайпов, ввода текста и глобальных кнопок включите Hugin в «Специальных возможностях».")
+        DeviceHint(
+            "Ассистент может выполнять команды через system.shell (mksh), управлять интерфейсом через ui.observe/ui.act " +
+                "по node_id и выполнять системные действия через system.control. Для этого включите Hugin в «Специальных возможностях».",
+        )
         SecondaryButton(text = "Открыть специальные возможности", onClick = onOpenAccessibilitySettings)
 
         Spacer(Modifier.height(8.dp))
@@ -642,225 +660,31 @@ fun SettingsScreen(
     }
 }
 
-@Composable
-private fun InstalledPluginCard(
-    plugin: InstalledMcpPlugin,
-    onToggle: (Boolean) -> Unit,
-    onUrlChange: (String) -> Unit,
-    onTokenChange: (String) -> Unit,
-    onRemove: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = plugin.name, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "Неймспейс: " + plugin.namespace,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = plugin.enabled, onCheckedChange = onToggle)
-        }
-        if (plugin.description.isNotBlank()) {
-            Text(
-                text = plugin.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        OutlinedTextField(
-            value = plugin.url,
-            onValueChange = onUrlChange,
-            label = { Text("URL MCP (Streamable HTTP)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (plugin.requiresToken || plugin.authToken.isNotBlank()) {
-            OutlinedTextField(
-                value = plugin.authToken,
-                onValueChange = onTokenChange,
-                label = { Text("Токен (необязательно)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            SecondaryButton(text = "Удалить плагин", onClick = onRemove)
-        }
-    }
+private fun isModelInstalled(context: Context, option: TtsModelOption): Boolean = when (option.engine) {
+    TtsEngineKind.PIPER -> ModelLocator.piperAvailable(context, option.id)
+    TtsEngineKind.SUPERTONIC -> ModelLocator.supertonicAvailable(context)
+    TtsEngineKind.NONE -> false
 }
 
 @Composable
-private fun AvailablePluginCard(
-    manifest: McpPluginManifest,
-    onInstall: () -> Unit,
+private fun SettingsTabChip(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text = manifest.name, style = MaterialTheme.typography.bodyLarge)
-        if (manifest.description.isNotBlank()) {
-            Text(
-                text = manifest.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Text(
-            text = "Неймспейс: " + manifest.namespace + " · по умолчанию " + manifest.url,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(
-            onClick = onInstall,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            Text("Установить")
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Bold,
-        letterSpacing = 2.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun DeviceHint(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun TriggerRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    toggleEnabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(enabled = toggleEnabled) { onCheckedChange(!checked) }
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (toggleEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = toggleEnabled)
-    }
-}
-
-@Composable
-private fun SecondaryButton(text: String, onClick: () -> Unit) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.secondary,
-        modifier = Modifier
+        letterSpacing = 1.5.sp,
+        textAlign = TextAlign.Center,
+        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-    )
-}
-
-@Composable
-private fun DeviceList(
-    devices: List<AudioDeviceOption>,
-    selectedId: Int?,
-    onSelect: (Int?) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        DeviceRow(
-            title = "Авто",
-            subtitle = "Система выбирает устройство (гарнитура — если подключена)",
-            selected = selectedId == null,
-            onClick = { onSelect(null) },
-        )
-        devices.forEach { device ->
-            DeviceRow(
-                title = device.name,
-                subtitle = device.typeLabel,
-                selected = selectedId == device.id,
-                onClick = { onSelect(device.id) },
-            )
-        }
-        if (devices.isEmpty()) {
-            Text(
-                text = "Нет подключённых устройств",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DeviceRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = onClick)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            if (subtitle.isNotBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
+    )
 }

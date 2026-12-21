@@ -14,9 +14,9 @@ data class LlmSettings(
 )
 
 enum class TtsEngineKind(val storageKey: String, val label: String) {
-    AUTO("auto", "Авто (Piper → Supertonic)"),
-    PIPER("piper", "Piper (быстрый)"),
+    PIPER("piper", "Piper"),
     SUPERTONIC("supertonic", "Supertonic"),
+    NONE("none", "Ничего"),
 }
 
 class HuginSettingsStore(private val storage: SettingsStorage) {
@@ -45,9 +45,11 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
         storage.putInt(KEY_OUTPUT_DEVICE, id)
     }
 
-    fun ttsEngineKind(): TtsEngineKind =
-        TtsEngineKind.entries.firstOrNull { it.storageKey == storage.getString(KEY_TTS_ENGINE) }
-            ?: TtsEngineKind.AUTO
+    fun ttsEngineKind(): TtsEngineKind {
+        val stored = storage.getString(KEY_TTS_ENGINE)
+        if (stored == "auto") return TtsEngineKind.PIPER
+        return TtsEngineKind.entries.firstOrNull { it.storageKey == stored } ?: TtsEngineKind.PIPER
+    }
 
     fun saveTtsEngineKind(kind: TtsEngineKind) {
         storage.putString(KEY_TTS_ENGINE, kind.storageKey)

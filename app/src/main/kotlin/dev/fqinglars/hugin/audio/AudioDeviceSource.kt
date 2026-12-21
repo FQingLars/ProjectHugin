@@ -22,10 +22,9 @@ class AndroidAudioDeviceSource(context: Context) : AudioDeviceSource {
     override fun outputDevices(): List<AudioDeviceOption> = devices(AudioManager.GET_DEVICES_OUTPUTS)
 
     private fun devices(flag: Int): List<AudioDeviceOption> =
-        audioManager.getDevices(flag)
-            .map(AudioDeviceMapper::fromInfo)
-            .distinctBy { it.id }
-            .sortedWith(compareBy<AudioDeviceOption> { displayRank(it) }.thenBy { it.name })
+        AudioDeviceDeduplicator.dedupe(
+            audioManager.getDevices(flag).map(AudioDeviceMapper::fromInfo),
+        ).sortedWith(compareBy<AudioDeviceOption> { displayRank(it) }.thenBy { it.name })
 
     private fun displayRank(option: AudioDeviceOption): Int = when {
         option.isBluetooth -> 0

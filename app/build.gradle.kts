@@ -77,6 +77,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.onnxruntime.android)
     implementation(libs.okhttp)
+    implementation(libs.commons.compress)
     implementation(files("libs/sherpa-onnx-static.aar"))
 
     testImplementation(libs.junit.jupiter)

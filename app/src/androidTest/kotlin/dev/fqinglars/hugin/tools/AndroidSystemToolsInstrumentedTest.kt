@@ -28,6 +28,8 @@ class AndroidSystemToolsInstrumentedTest {
         assertTrue(registry.contains("system.open_url"))
         assertTrue(registry.contains("system.open_app"))
         assertTrue(registry.contains("system.open_settings"))
+        assertTrue(registry.contains("ui.observe"))
+        assertTrue(registry.contains("ui.act"))
 
         val result = registry.call(
             "system.shell",
@@ -72,5 +74,48 @@ class AndroidSystemToolsInstrumentedTest {
             buildJsonObject { put("action", "home") },
         )
         assertTrue("Expected success: " + result, result is ToolCallResult.Success)
+    }
+
+    @Test
+    fun observesUiAndActsByNodeIdWhenAccessibilityEnabled() = runBlocking {
+        var connected = HuginAccessibilityService.isConnected
+        var waited = 0
+        while (!connected && waited < 2_000) {
+            delay(100)
+            waited += 100
+            connected = HuginAccessibilityService.isConnected
+        }
+        assumeTrue("Accessibility service is not enabled", connected)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = ToolRegistry()
+        AndroidSystemTools(context).registerIn(registry)
+
+        val observed = registry.call(
+            "ui.observe",
+            buildJsonObject { put("max_nodes", 80) },
+        )
+        assertTrue("Expected observation success: " + observed, observed is ToolCallResult.Success)
+        val text = (observed as ToolCallResult.Success).content
+        assertTrue("Expected header in observation: " + text, text.contains("Активное окно"))
+        assertTrue("Expected node ids in observation: " + text, text.contains("n1"))
+
+        val stale = registry.call(
+            "ui.act",
+            buildJsonObject {
+                put("node_id", "missing-node")
+                put("action", "click")
+            },
+        )
+        assertTrue("Expected failure for missing node", stale is ToolCallResult.Failure)
+
+        val badAction = registry.call(
+            "ui.act",
+            buildJsonObject {
+                put("node_id", "n1")
+                put("action", "explode")
+            },
+        )
+        assertTrue("Expected failure for unknown ui action", badAction is ToolCallResult.Failure)
     }
 }

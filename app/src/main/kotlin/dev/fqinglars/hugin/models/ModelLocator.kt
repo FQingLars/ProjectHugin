@@ -15,6 +15,27 @@ data class PiperModelFiles(
 
 object ModelLocator {
     const val DEFAULT_PIPER_VOICE = "ru_RU-irina-medium"
+    const val SUPERTONIC_STYLE = "M1"
+
+    val SUPERTONIC_REQUIRED_FILES = listOf(
+        "tts.json",
+        "unicode_indexer.json",
+        "duration_predictor.onnx",
+        "text_encoder.onnx",
+        "vector_estimator.onnx",
+        "vocoder.onnx",
+    )
+
+    fun modelsRoot(context: Context): File = File(context.filesDir, "models")
+
+    fun piperAvailable(context: Context, voiceId: String = DEFAULT_PIPER_VOICE): Boolean =
+        piperModel(context, voiceId).isAvailable
+
+    fun supertonicAvailable(context: Context): Boolean {
+        val dir = supertonicOnnxDir(context)
+        if (SUPERTONIC_REQUIRED_FILES.any { !File(dir, it).isFile }) return false
+        return supertonicVoiceStyle(context, SUPERTONIC_STYLE).isFile
+    }
 
     fun piperModel(context: Context, voiceId: String = DEFAULT_PIPER_VOICE): PiperModelFiles {
         val roots = listOfNotNull(

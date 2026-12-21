@@ -41,6 +41,17 @@ data class SessionHistoryEntry(
         } else {
             emptyList()
         }
+
+    fun displayTitle(): String {
+        val first = allTurns().firstOrNull()?.transcript?.trim().orEmpty()
+        return first.ifEmpty { "Голосовая сессия" }
+    }
+
+    fun previewText(): String {
+        val last = allTurns().lastOrNull()
+        val answer = last?.assistantText?.trim().orEmpty()
+        return answer.ifEmpty { last?.transcript?.trim().orEmpty() }
+    }
 }
 
 class SessionHistoryStore(
