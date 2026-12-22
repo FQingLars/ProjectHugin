@@ -41,6 +41,7 @@ data class VoiceSessionState(
     val partialTranscript: String? = null,
     val transcript: String? = null,
     val assistantText: String? = null,
+    val activeToolName: String? = null,
 ) {
     val running: Boolean
         get() = phase != VoiceSessionPhase.IDLE
@@ -79,6 +80,7 @@ class VoiceSessionStateMachine {
                 inputDeviceName = null,
                 chunksCaptured = 0,
                 bytesCaptured = 0,
+                activeToolName = null,
             )
         } else {
             current.copy(phase = phase, error = null)
@@ -110,6 +112,7 @@ class VoiceSessionStateMachine {
             bytesCaptured = 0,
             error = error,
             partialTranscript = null,
+            activeToolName = null,
         )
         mutableState.value = updated
         updated
@@ -122,6 +125,7 @@ class VoiceSessionStateMachine {
             partialTranscript = null,
             transcript = null,
             assistantText = null,
+            activeToolName = null,
         )
         mutableState.value = updated
         updated
@@ -145,6 +149,14 @@ class VoiceSessionStateMachine {
     fun updateAssistantText(text: String): VoiceSessionState = synchronized(lock) {
         val current = mutableState.value
         val updated = current.copy(assistantText = text.takeIf { it.isNotBlank() })
+        mutableState.value = updated
+        updated
+    }
+
+    fun updateActiveTool(sessionId: String, name: String?): VoiceSessionState = synchronized(lock) {
+        val current = mutableState.value
+        if (!current.running || current.sessionId != sessionId) return current
+        val updated = current.copy(activeToolName = name)
         mutableState.value = updated
         updated
     }
@@ -182,4 +194,7 @@ object VoiceSessionBus {
     fun updateTranscript(text: String): VoiceSessionState = machine.updateTranscript(text)
 
     fun updateAssistantText(text: String): VoiceSessionState = machine.updateAssistantText(text)
+
+    fun updateActiveTool(sessionId: String, name: String?): VoiceSessionState =
+        machine.updateActiveTool(sessionId, name)
 }

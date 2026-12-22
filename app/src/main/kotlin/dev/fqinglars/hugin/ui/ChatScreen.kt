@@ -28,9 +28,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.fqinglars.hugin.session.SessionHistoryEntry
-import dev.fqinglars.hugin.session.VoiceSessionPhase
 import dev.fqinglars.hugin.session.VoiceSessionState
 import dev.fqinglars.hugin.session.VoiceTrigger
+
+internal val VoiceSessionState.activityLabel: String
+    get() = activeToolName?.let { "Выполняю " + it } ?: phase.label
 
 @Composable
 fun ChatScreen(
@@ -44,12 +46,12 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val subtitle = buildString {
         entry?.let { append(formatTimestamp(it.startedAtMs)) }
-        val device = entry?.inputDeviceName ?: state.inputDeviceName
+        val device = if (live) state.inputDeviceName else entry?.inputDeviceName
         if (!device.isNullOrBlank()) {
             if (isNotEmpty()) append(" · ")
             append("вход: ").append(device)
         }
-        val triggerName = entry?.trigger ?: state.trigger?.name
+        val triggerName = if (live) state.trigger?.name else entry?.trigger
         VoiceTrigger.fromName(triggerName)?.displayName?.let { label ->
             if (isNotEmpty()) append(" · ")
             append(label)
@@ -101,14 +103,10 @@ fun ChatScreen(
             contentPadding = PaddingValues(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (messages.isEmpty()) {
+            if (messages.isEmpty() && !live) {
                 item {
                     Text(
-                        text = if (live) {
-                            "Слушаю… Говорите."
-                        } else {
-                            "В этом чате пока нет сообщений."
-                        },
+                        text = "В этом чате пока нет сообщений.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -141,11 +139,7 @@ fun ChatScreen(
 
         if (live) {
             Text(
-                text = if (state.phase == VoiceSessionPhase.LISTENING) {
-                    "Сессия активна · Слушаю. Пауза 10 секунд или кнопка «Остановить» завершит её."
-                } else {
-                    "Сессия активна · " + state.phase.label
-                },
+                text = state.activityLabel,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

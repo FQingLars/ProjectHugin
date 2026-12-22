@@ -144,6 +144,22 @@ class VoiceSessionStateMachineTest {
     }
 
     @Test
+    fun `tool activity is scoped to the current session and turn`() {
+        machine.start(VoiceTrigger.IN_APP_BUTTON, "Авто", "s1")
+        machine.transitionTo(VoiceSessionPhase.THINKING)
+
+        assertNull(machine.updateActiveTool("old-session", "arxiv.fetch_and_rank").activeToolName)
+        assertEquals("arxiv.fetch_and_rank", machine.updateActiveTool("s1", "arxiv.fetch_and_rank").activeToolName)
+        assertNull(machine.updateActiveTool("s1", null).activeToolName)
+
+        machine.updateActiveTool("s1", "arxiv.fetch_and_rank")
+        assertNull(machine.clearTurn().activeToolName)
+        machine.updateActiveTool("s1", "arxiv.fetch_and_rank")
+        assertNull(machine.finish().activeToolName)
+        assertNull(machine.updateActiveTool("s1", "arxiv.fetch_and_rank").activeToolName)
+    }
+
+    @Test
     fun `phase labels are human readable`() {
         assertEquals("Ожидание", VoiceSessionPhase.IDLE.label)
         assertEquals("Слушаю", VoiceSessionPhase.LISTENING.label)

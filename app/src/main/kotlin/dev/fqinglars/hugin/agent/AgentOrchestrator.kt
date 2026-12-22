@@ -19,11 +19,12 @@ class AgentOrchestrator(
     private val toolRegistry: ToolRegistry,
     private val contextAssembler: ContextAssembler,
     private val workingContext: WorkingContextStore,
-    private val ttsEngine: TtsEngine? = null,
+    ttsEngine: TtsEngine? = null,
     private val promptBuilder: PromptBuilder = PromptBuilder(),
     private val memoryRecorder: AgentMemoryRecorder? = null,
     private val clock: Clock = SystemClock,
     private val config: AgentConfig = AgentConfig(),
+    private val ttsProvider: () -> TtsEngine? = { ttsEngine },
 ) {
     fun run(sessionId: String, userText: String): Flow<AgentEvent> = flow {
         val transcript = userText.trim()
@@ -43,7 +44,8 @@ class AgentOrchestrator(
         val messages = promptBuilder.buildMessages(context.text, transcript).toMutableList()
         val llmRequest = config.llmRequest.copy(sessionId = sessionId)
         val splitter = SentenceSplitter()
-        val spokenTurns = ArrayList<String>()
+        val speechEngine = lazy(LazyThreadSafetyMode.NONE, ttsProvider)
+        var finalText = ""
         var toolRounds = 0
         var toolsAllowed = true
 
@@ -56,8 +58,10 @@ class AgentOrchestrator(
                     when (chunk) {
                         is LlmChunk.Text -> {
                             turnText.append(chunk.delta)
-                            emit(AgentEvent.TextDelta(chunk.delta))
-                            emitSentences(splitter.push(chunk.delta))
+                            if (availableTools.isEmpty()) {
+                                emit(AgentEvent.TextDelta(chunk.delta))
+                                emitSentences(splitter.push(chunk.delta), speechEngine)
+                            }
                         }
                         is LlmChunk.ToolCall -> toolCalls += LlmToolCall(chunk.id, chunk.name, chunk.arguments)
                         is LlmChunk.Done -> Unit
@@ -65,14 +69,20 @@ class AgentOrchestrator(
                 }
 
                 if (toolCalls.isEmpty()) {
-                    emitSentences(splitter.flush())
-                    if (turnText.isNotBlank()) spokenTurns += turnText.toString().trim()
+                    val reply = turnText.toString()
+                    // A tool-capable stream can still issue a call after sending text.
+                    if (availableTools.isNotEmpty() && reply.isNotEmpty()) {
+                        emit(AgentEvent.TextDelta(reply))
+                        emitSentences(splitter.push(reply), speechEngine)
+                    }
+                    emitSentences(splitter.flush(), speechEngine)
+                    finalText = reply.trim()
                     break
                 }
 
-                emitSentences(splitter.flush())
-                if (turnText.isNotBlank()) spokenTurns += turnText.toString().trim()
                 if (!toolsAllowed) {
+                    emitSentences(splitter.flush(), speechEngine)
+                    finalText = turnText.toString().trim()
                     break
                 }
                 if (toolRounds >= config.maxToolIterations) {
@@ -125,7 +135,6 @@ class AgentOrchestrator(
                 }
             }
 
-            val finalText = spokenTurns.joinToString(" ").trim()
             if (finalText.isNotEmpty()) {
                 workingContext.append(sessionId, ConversationTurn(TurnRole.ASSISTANT, finalText, clock.now()))
                 if (config.recordMemory) memoryRecorder?.rememberExchange(sessionId, transcript, finalText)
@@ -138,10 +147,13 @@ class AgentOrchestrator(
         }
     }
 
-    private suspend fun FlowCollector<AgentEvent>.emitSentences(sentences: List<String>) {
+    private suspend fun FlowCollector<AgentEvent>.emitSentences(
+        sentences: List<String>,
+        speechEngine: Lazy<TtsEngine?>,
+    ) {
         for (sentence in sentences) {
             emit(AgentEvent.Sentence(sentence))
-            val engine = ttsEngine ?: continue
+            val engine = speechEngine.value ?: continue
             val audio = engine.synthesize(sentence, config.ttsConfig)
             emit(AgentEvent.Speech(sentence, audio.pcm, audio.sampleRate))
         }

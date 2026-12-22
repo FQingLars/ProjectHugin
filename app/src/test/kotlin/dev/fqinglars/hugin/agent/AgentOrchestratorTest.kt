@@ -128,10 +128,12 @@ class AgentOrchestratorTest {
     @Test
     fun `executes tool calls and feeds results back to the LLM`() {
         val tools = ToolRegistry()
+        val tts = FakeTtsEngine()
         val received = mutableListOf<JsonObject>()
         tools.register(
             ToolSpec("weather", "Current weather", buildJsonObject {}),
             ToolHandler { arguments ->
+                assertTrue(tts.synthesized.isEmpty())
                 received += arguments
                 ToolCallResult.Success("sunny, +5")
             },
@@ -144,6 +146,7 @@ class AgentOrchestratorTest {
                 ),
                 ScriptedLlmTurn(textChunks = listOf("В Минске солнечно.")),
             ),
+            tts = tts,
             tools = tools,
         )
 
@@ -155,12 +158,16 @@ class AgentOrchestratorTest {
         assertTrue(finished.success)
         assertEquals("sunny, +5", finished.content)
         assertEquals(
-            listOf("Сейчас проверю.", "В Минске солнечно."),
+            listOf("В Минске солнечно."),
             harness.tts.synthesized,
         )
         assertEquals(
-            "Сейчас проверю. В Минске солнечно.",
+            "В Минске солнечно.",
             events.filterIsInstance<AgentEvent.Completed>().single().text,
+        )
+        assertEquals(
+            listOf("В Минске солнечно."),
+            events.filterIsInstance<AgentEvent.TextDelta>().map { it.delta },
         )
 
         assertEquals(2, harness.llm.requests.size)
@@ -172,12 +179,14 @@ class AgentOrchestratorTest {
             secondMessages.map { it.role },
         )
         val assistant = secondMessages[2]
+        assertEquals("Сейчас проверю. ", assistant.content)
         assertEquals("call-1", assistant.toolCalls.single().id)
         assertEquals("weather", assistant.toolCalls.single().name)
         val toolMessage = secondMessages[3]
         assertEquals("call-1", toolMessage.toolCallId)
         assertEquals("sunny, +5", toolMessage.content)
         assertEquals(2, harness.workingContext.recent("s1").size)
+        assertEquals("В Минске солнечно.", harness.workingContext.recent("s1").last().text)
     }
 
     @Test

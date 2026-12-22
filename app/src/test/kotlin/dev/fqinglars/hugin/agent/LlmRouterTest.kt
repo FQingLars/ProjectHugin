@@ -126,6 +126,38 @@ class LlmRouterTest {
     }
 
     @Test
+    fun `maps namespaced tool names consistently without colliding with existing names`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"arxiv_search_2","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}""",
+                "[DONE]",
+            ),
+        )
+        val router = LlmRouter(listOf(provider()))
+        val schema = buildJsonObject { put("type", "object") }
+        val tools = listOf(
+            ToolSpec("arxiv.search", "Search papers", schema),
+            ToolSpec("arxiv_search", "Another search", schema),
+            ToolSpec("arxiv." + "a".repeat(80), "Long name", schema),
+        )
+        val messages = listOf(
+            LlmMessage(LlmRole.USER, "Найди статью"),
+            LlmMessage(LlmRole.ASSISTANT, toolCalls = listOf(LlmToolCall("call_0", "arxiv.search", "{}"))),
+            LlmMessage(LlmRole.TOOL, "Paper", toolCallId = "call_0", name = "arxiv.search"),
+        )
+
+        assertEquals(LlmChunk.ToolCall("call_1", "arxiv.search", "{}"), router.stream(messages, tools).toList().first())
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val names = body["tools"]!!.jsonArray.map { it.jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content }
+        assertEquals(listOf("arxiv_search_2", "arxiv_search"), names.take(2))
+        assertTrue(names.all { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) })
+        val sent = body["messages"]!!.jsonArray
+        val toolCall = sent[1].jsonObject["tool_calls"]!!.jsonArray.single().jsonObject
+        assertEquals(names.first(), toolCall["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals(names.first(), sent[2].jsonObject["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test
     fun `falls back to the next provider when the first fails before output`() {
         server.enqueue(MockResponse().setResponseCode(503).setBody("overloaded"))
         server.enqueue(sseResponse("""{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]"))

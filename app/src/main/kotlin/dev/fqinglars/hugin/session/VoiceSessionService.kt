@@ -19,9 +19,9 @@ import dev.fqinglars.hugin.MainActivity
 import dev.fqinglars.hugin.agent.AgentConfig
 import dev.fqinglars.hugin.agent.AgentEvent
 import dev.fqinglars.hugin.agent.AgentOrchestrator
+import dev.fqinglars.hugin.agent.LatencyTracker
 import dev.fqinglars.hugin.agent.LlmProviderConfig
 import dev.fqinglars.hugin.agent.LlmRouter
-import dev.fqinglars.hugin.agent.PromptBuilder
 import dev.fqinglars.hugin.agent.SttConfig
 import dev.fqinglars.hugin.agent.SttEngine
 import dev.fqinglars.hugin.agent.SttEvent
@@ -61,13 +61,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -101,6 +105,7 @@ class VoiceSessionService : Service() {
     private var turnJob: Job? = null
     private var speechQueue: Channel<PlaybackMessage>? = null
     private var playbackJob: Job? = null
+    private val llmHttpClient = OkHttpClient()
     private val mcpClients = ArrayList<McpClient>()
     @Volatile
     private var activeAudioOutput: AndroidAudioOutput? = null
@@ -127,6 +132,7 @@ class VoiceSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun handleStart(intent: Intent) {
+        if (VoiceSessionBus.state.value.running) return
         sessionId = ""
         sessionStartedAtMs = 0L
         sessionFinalized = false
@@ -147,8 +153,6 @@ class VoiceSessionService : Service() {
             failAndStop("Нет разрешения на микрофон")
             return
         }
-        if (capturing) return
-
         val llm = settings.llmSettings()
         if (llm == null) {
             failAndStop("LLM не настроен — выберите провайдера и модель в настройках")
@@ -328,13 +332,15 @@ class VoiceSessionService : Service() {
         if (VoiceSessionBus.state.value.phase != VoiceSessionPhase.LISTENING) return
         VoiceSessionBus.transitionTo(VoiceSessionPhase.THINKING)
         updateNotification("Думаю…")
+        val currentSessionId = sessionId
         turnJob = serviceScope.launch(Dispatchers.Default) {
+            val latency = LatencyTracker()
             var finished = false
             try {
                 val llm = settings.llmSettings() ?: throw IllegalStateException("LLM не настроен")
                 val appRuntime = getRuntime()
                 val registry = getSessionRegistry(appRuntime)
-                val tts = getOrCreateTts()
+                latency.mark("tools_ready")
                 val router = LlmRouter(
                     listOf(
                         LlmProviderConfig(
@@ -345,29 +351,40 @@ class VoiceSessionService : Service() {
                             sessionHeaderName = LlmProviderCatalog.byId(llm.providerId)?.sessionHeaderName,
                         ),
                     ),
+                    baseHttpClient = llmHttpClient,
                 )
                 val orchestrator = AgentOrchestrator(
                     llmClient = router,
                     toolRegistry = registry,
                     contextAssembler = appRuntime.contextAssembler,
                     workingContext = appRuntime.workingContext,
-                    ttsEngine = tts,
-                    promptBuilder = PromptBuilder(),
                     memoryRecorder = appRuntime.memoryRecorder,
                     config = AgentConfig(recordMemory = true),
+                    ttsProvider = ::getOrCreateTts,
                 )
                 val assistant = StringBuilder()
                 var spoke = false
-                orchestrator.run(sessionId, transcript).collect { event ->
+                var calledTool = false
+                orchestrator.run(currentSessionId, transcript).collect { event ->
                     when (event) {
                         is AgentEvent.TextDelta -> {
+                            if (assistant.isEmpty()) latency.mark("first_answer_text")
                             assistant.append(event.delta)
                             VoiceSessionBus.updateAssistantText(assistant.toString())
                         }
-                        is AgentEvent.Sentence, is AgentEvent.ToolCallStarted, is AgentEvent.ToolCallFinished -> Unit
+                        is AgentEvent.Sentence -> Unit
+                        is AgentEvent.ToolCallStarted -> {
+                            if (!calledTool) {
+                                calledTool = true
+                                latency.mark("first_tool")
+                            }
+                            VoiceSessionBus.updateActiveTool(currentSessionId, event.name)
+                        }
+                        is AgentEvent.ToolCallFinished -> VoiceSessionBus.updateActiveTool(currentSessionId, null)
                         is AgentEvent.Speech -> {
                             if (!spoke) {
                                 spoke = true
+                                latency.mark("first_audio_ready")
                                 VoiceSessionBus.transitionTo(VoiceSessionPhase.SPEAKING)
                                 updateNotification("Говорю…")
                             }
@@ -416,6 +433,7 @@ class VoiceSessionService : Service() {
                     }
                 }
             } finally {
+                Log.d(TAG, "Turn latency: " + latency.spans().joinToString { it.name + "=" + it.elapsedMs + "ms" })
                 activeAudioOutput = null
             }
         }
@@ -426,7 +444,7 @@ class VoiceSessionService : Service() {
         val registry = ToolRegistry()
         appRuntime.memoryToolCatalog.registerIn(registry)
         AndroidSystemTools(applicationContext).registerIn(registry)
-        for (plugin in settings.enabledMcpPlugins()) {
+        val connections = settings.enabledMcpPlugins().map { plugin ->
             val headers = if (plugin.authToken.isNotBlank()) {
                 mapOf("Authorization" to "Bearer " + plugin.authToken)
             } else {
@@ -435,15 +453,46 @@ class VoiceSessionService : Service() {
             val mcpClient = McpClient({
                 StreamableHttpMcpTransport(plugin.url, extraHeaders = headers)
             })
-            try {
-                mcpClient.registerTools(registry, plugin.namespace)
-                synchronized(mcpClients) { mcpClients += mcpClient }
-            } catch (e: Exception) {
-                runCatching { mcpClient.close() }
-                Log.w(TAG, "MCP plugin " + plugin.id + " unavailable: " + (e.message ?: e::class.simpleName))
+            plugin to mcpClient
+        }
+        val registered = mutableListOf<McpClient>()
+        try {
+            val catalogs = coroutineScope {
+                connections.map { (plugin, client) ->
+                    async {
+                        try {
+                            client.listTools()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "MCP plugin " + plugin.id + " unavailable: " + (e.message ?: e::class.simpleName))
+                            null
+                        }
+                    }
+                }.awaitAll()
+            }
+            for ((connection, tools) in connections.zip(catalogs)) {
+                val (plugin, client) = connection
+                if (tools == null) continue
+                try {
+                    client.registerTools(registry, plugin.namespace, tools)
+                    registered += client
+                } catch (e: IllegalArgumentException) {
+                    Log.w(TAG, "MCP plugin " + plugin.id + " skipped: " + e.message)
+                }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (sessionFinalized) throw CancellationException("Voice session finished")
+                synchronized(mcpClients) { mcpClients += registered }
+                sessionRegistry = registry
+            }
+        } finally {
+            synchronized(mcpClients) {
+                for ((_, client) in connections) {
+                    if (client !in mcpClients) runCatching { client.close() }
+                }
             }
         }
-        sessionRegistry = registry
         return registry
     }
 

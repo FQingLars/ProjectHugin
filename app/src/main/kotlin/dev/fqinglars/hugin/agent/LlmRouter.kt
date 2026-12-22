@@ -73,12 +73,19 @@ class LlmRouter(
         request: LlmRequest,
     ): Flow<LlmChunk> = channelFlow {
         val errors = ArrayList<String>()
+        val toolNames = apiToolNames(messages, tools)
+        val internalNames = toolNames.entries.associate { (internal, api) -> api to internal }
         for (provider in providers) {
             var emittedAny = false
             try {
-                streamProvider(provider, messages, tools, request).collect { chunk ->
+                streamProvider(provider, messages, tools, request, toolNames).collect { chunk ->
                     emittedAny = true
-                    send(chunk)
+                    val decoded = if (chunk is LlmChunk.ToolCall) {
+                        chunk.copy(name = internalNames[chunk.name] ?: chunk.name)
+                    } else {
+                        chunk
+                    }
+                    send(decoded)
                 }
                 close()
                 return@channelFlow
@@ -105,8 +112,9 @@ class LlmRouter(
         messages: List<LlmMessage>,
         tools: List<ToolSpec>,
         request: LlmRequest,
+        toolNames: Map<String, String>,
     ): Flow<LlmChunk> = channelFlow {
-        val body = buildRequestBody(provider, messages, tools, request).toString()
+        val body = buildRequestBody(provider, messages, tools, request, toolNames).toString()
         val requestBuilder = Request.Builder()
             .url(provider.chatCompletionsUrl().toHttpUrl())
             .header("Accept", "text/event-stream")
@@ -213,11 +221,35 @@ class LlmRouter(
         awaitClose { call.cancel() }
     }
 
+    private fun apiToolNames(messages: List<LlmMessage>, tools: List<ToolSpec>): Map<String, String> {
+        val names = tools.map { it.name }.toMutableSet()
+        for (message in messages) {
+            message.toolCalls.mapTo(names) { it.name }
+            if (message.role == LlmRole.TOOL) message.name?.let { names.add(it) }
+        }
+        val reserved = names.filterTo(mutableSetOf(), API_TOOL_NAME::matches)
+        return names.sorted().associateWith { name ->
+            if (API_TOOL_NAME.matches(name)) {
+                name
+            } else {
+                val base = INVALID_TOOL_NAME_CHAR.replace(name, "_").take(MAX_TOOL_NAME_LENGTH).ifEmpty { "tool" }
+                var alias = base
+                var next = 2
+                while (!reserved.add(alias)) {
+                    val suffix = "_" + next++
+                    alias = base.take(MAX_TOOL_NAME_LENGTH - suffix.length) + suffix
+                }
+                alias
+            }
+        }
+    }
+
     private fun buildRequestBody(
         provider: LlmProviderConfig,
         messages: List<LlmMessage>,
         tools: List<ToolSpec>,
         request: LlmRequest,
+        toolNames: Map<String, String>,
     ): JsonObject {
         val messagesArray = buildJsonArray {
             for (message in messages) {
@@ -233,7 +265,7 @@ class LlmRouter(
                                             put("id", call.id)
                                             put("type", "function")
                                             putJsonObject("function") {
-                                                put("name", call.name)
+                                                put("name", toolNames.getValue(call.name))
                                                 put("arguments", call.arguments)
                                             }
                                         },
@@ -245,7 +277,7 @@ class LlmRouter(
                         }
                         if (message.role == LlmRole.TOOL) {
                             message.toolCallId?.let { put("tool_call_id", it) }
-                            message.name?.let { put("name", it) }
+                            message.name?.let { put("name", toolNames.getValue(it)) }
                         }
                     },
                 )
@@ -260,12 +292,18 @@ class LlmRouter(
             if (tools.isNotEmpty()) {
                 putJsonArray("tools") {
                     tools.forEach { spec ->
+                        val name = toolNames.getValue(spec.name)
                         add(
                             buildJsonObject {
                                 put("type", "function")
                                 putJsonObject("function") {
-                                    put("name", spec.name)
-                                    put("description", spec.description)
+                                    put("name", name)
+                                    val description = if (name == spec.name) {
+                                        spec.description
+                                    } else {
+                                        (spec.name + ". " + spec.description).trimEnd()
+                                    }
+                                    put("description", description)
                                     put("parameters", spec.inputSchema)
                                 }
                             },
@@ -284,6 +322,9 @@ class LlmRouter(
 
     companion object {
         const val USER_AGENT = "Hugin/0.1.0"
+        private const val MAX_TOOL_NAME_LENGTH = 64
+        private val API_TOOL_NAME = Regex("[A-Za-z0-9_-]{1,$MAX_TOOL_NAME_LENGTH}")
+        private val INVALID_TOOL_NAME_CHAR = Regex("[^A-Za-z0-9_-]")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

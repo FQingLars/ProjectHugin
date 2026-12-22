@@ -217,7 +217,7 @@ private fun ActiveSessionCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Сессия активна · " + state.phase.label,
+            text = state.activityLabel,
             style = MaterialTheme.typography.bodyLarge,
         )
         if (state.phase == dev.fqinglars.hugin.session.VoiceSessionPhase.LISTENING) {
