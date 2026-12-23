@@ -64,7 +64,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class SettingsTab { GENERAL, MCP }
+private enum class SettingsTab(val title: String) {
+    GENERAL("Основные"),
+    PROFILE("Профиль"),
+    MCP("MCP"),
+}
 
 @Composable
 fun SettingsScreen(
@@ -318,23 +322,23 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SettingsTabChip(
-                text = "ОСНОВНЫЕ",
-                selected = activeTab == SettingsTab.GENERAL,
-                modifier = Modifier.weight(1f),
-                onClick = { activeTabName = SettingsTab.GENERAL.name },
-            )
-            SettingsTabChip(
-                text = "БРАУЗЕР MCP",
-                selected = activeTab == SettingsTab.MCP,
-                modifier = Modifier.weight(1f),
-                onClick = { activeTabName = SettingsTab.MCP.name },
-            )
+            SettingsTab.entries.forEach { tab ->
+                SettingsTabChip(
+                    text = tab.title,
+                    selected = activeTab == tab,
+                    modifier = Modifier.weight(1f),
+                    onClick = { activeTabName = tab.name },
+                )
+            }
         }
 
         if (activeTab == SettingsTab.MCP) {
             McpBrowserTab(settings)
             Spacer(Modifier.height(16.dp))
+            return@Column
+        }
+        if (activeTab == SettingsTab.PROFILE) {
+            PersonalizationTab()
             return@Column
         }
 

@@ -38,6 +38,7 @@ class ChatTimelineTest {
             phase = VoiceSessionPhase.THINKING,
             transcript = "как дела",
             assistantText = "всё хорошо",
+            turnIndex = 1,
         )
 
         val messages = ChatTimeline.build(entry, state, live = true)
@@ -51,13 +52,15 @@ class ChatTimelineTest {
         val state = VoiceSessionState(
             phase = VoiceSessionPhase.THINKING,
             transcript = "как дела",
-            assistantText = null,
+            assistantText = "всё хорошо",
+            turnIndex = 2,
         )
 
         val messages = ChatTimeline.build(entry, state, live = true)
 
-        assertEquals(5, messages.size)
-        assertEquals(ChatMessage(fromUser = true, text = "как дела"), messages.last())
+        assertEquals(6, messages.size)
+        assertEquals(ChatMessage(fromUser = true, text = "как дела"), messages[4])
+        assertEquals(ChatMessage(fromUser = false, text = "всё хорошо"), messages[5])
     }
 
     @Test
@@ -66,6 +69,7 @@ class ChatTimelineTest {
             phase = VoiceSessionPhase.LISTENING,
             transcript = "новый вопрос",
             assistantText = null,
+            turnIndex = 2,
         )
         val messages = ChatTimeline.build(entry, state, live = true)
         assertEquals(5, messages.size)

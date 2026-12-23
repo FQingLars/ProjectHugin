@@ -100,6 +100,7 @@ fun MainScreen(
                     pipelineEnabled = pipelineEnabled,
                     error = state.error,
                     onStart = onStartSession,
+                    onOpenSettings = onOpenSettings,
                 )
             }
         }
@@ -137,7 +138,7 @@ fun MainScreen(
         if (history.isEmpty()) {
             item {
                 Text(
-                    text = "Пока нет чатов. Нажмите «Новая сессия» — распознанные фразы и ответы появятся здесь.",
+                    text = "Здесь появятся расшифровки голосовых сессий.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -162,6 +163,7 @@ private fun NewSessionCard(
     pipelineEnabled: Boolean,
     error: String?,
     onStart: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -172,12 +174,11 @@ private fun NewSessionCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Button(
-            onClick = onStart,
-            enabled = inAppEnabled && pipelineEnabled,
+            onClick = if (inAppEnabled && pipelineEnabled) onStart else onOpenSettings,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
         ) {
-            Text("Новая сессия")
+            Text(if (inAppEnabled && pipelineEnabled) "Новая сессия" else "Открыть настройки")
         }
         if (!inAppEnabled) {
             Text(

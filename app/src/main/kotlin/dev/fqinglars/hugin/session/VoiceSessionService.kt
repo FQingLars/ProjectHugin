@@ -319,7 +319,7 @@ class VoiceSessionService : Service() {
             VoiceSessionPhase.LISTENING -> Unit
             VoiceSessionPhase.IDLE -> return
         }
-        VoiceSessionBus.clearTurn()
+        VoiceSessionBus.clearTurn(sessionTurns.size)
         turnStarted = false
         sttJob?.cancel()
         sttJob = null
@@ -606,14 +606,11 @@ class VoiceSessionService : Service() {
         if (sessionId.isEmpty()) return
         val current = VoiceSessionBus.state.value
         val turns = sessionTurns.toMutableList()
-        if (includeCurrent) {
+        if (includeCurrent && turns.size <= current.turnIndex) {
             val transcript = current.transcript?.trim().orEmpty()
             if (transcript.isNotEmpty()) {
                 val answer = current.assistantText?.trim()?.takeIf { it.isNotEmpty() }
-                val last = turns.lastOrNull()
-                if (last == null || last.transcript != transcript || last.assistantText != answer) {
-                    turns += SessionTurn(transcript = transcript, assistantText = answer)
-                }
+                turns += SessionTurn(transcript = transcript, assistantText = answer)
             }
         }
         val entry = SessionHistoryEntry(

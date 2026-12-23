@@ -42,6 +42,7 @@ data class VoiceSessionState(
     val transcript: String? = null,
     val assistantText: String? = null,
     val activeToolName: String? = null,
+    val turnIndex: Int = 0,
 ) {
     val running: Boolean
         get() = phase != VoiceSessionPhase.IDLE
@@ -118,7 +119,7 @@ class VoiceSessionStateMachine {
         updated
     }
 
-    fun clearTurn(): VoiceSessionState = synchronized(lock) {
+    fun clearTurn(nextTurnIndex: Int? = null): VoiceSessionState = synchronized(lock) {
         val current = mutableState.value
         if (current.phase == VoiceSessionPhase.IDLE) return current
         val updated = current.copy(
@@ -126,6 +127,7 @@ class VoiceSessionStateMachine {
             transcript = null,
             assistantText = null,
             activeToolName = null,
+            turnIndex = nextTurnIndex ?: current.turnIndex,
         )
         mutableState.value = updated
         updated
@@ -185,7 +187,7 @@ object VoiceSessionBus {
 
     fun reset(error: String? = null): VoiceSessionState = machine.reset(error)
 
-    fun clearTurn(): VoiceSessionState = machine.clearTurn()
+    fun clearTurn(nextTurnIndex: Int): VoiceSessionState = machine.clearTurn(nextTurnIndex)
 
     fun abort(): VoiceSessionState = machine.abort()
 

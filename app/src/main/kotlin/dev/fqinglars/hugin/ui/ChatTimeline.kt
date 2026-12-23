@@ -17,22 +17,11 @@ object ChatTimeline {
         live: Boolean,
     ): List<ChatMessage> {
         val turns = entry?.allTurns().orEmpty().toMutableList()
-        if (live) {
+        if (live && turns.size <= state.turnIndex) {
             val transcript = state.transcript?.trim().orEmpty()
             val answer = state.assistantText?.trim()?.takeIf { it.isNotEmpty() }
             if (transcript.isNotEmpty()) {
-                val last = turns.lastOrNull()
-                val persisted = last != null &&
-                    last.transcript.trim() == transcript &&
-                    answer != null &&
-                    last.assistantText?.trim() == answer
-                if (!persisted) {
-                    if (last != null && last.transcript.trim() == transcript && last.assistantText.isNullOrBlank()) {
-                        turns[turns.lastIndex] = last.copy(assistantText = answer)
-                    } else {
-                        turns += SessionTurn(transcript = transcript, assistantText = answer)
-                    }
-                }
+                turns += SessionTurn(transcript = transcript, assistantText = answer)
             }
         }
         val messages = ArrayList<ChatMessage>()
