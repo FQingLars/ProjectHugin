@@ -21,6 +21,7 @@ import dev.fqinglars.hugin.agent.AgentEvent
 import dev.fqinglars.hugin.agent.AgentOrchestrator
 import dev.fqinglars.hugin.agent.LatencyTracker
 import dev.fqinglars.hugin.agent.LlmProviderConfig
+import dev.fqinglars.hugin.agent.LlmRequest
 import dev.fqinglars.hugin.agent.LlmRouter
 import dev.fqinglars.hugin.agent.SttConfig
 import dev.fqinglars.hugin.agent.SttEngine
@@ -349,6 +350,7 @@ class VoiceSessionService : Service() {
                             model = llm.model,
                             apiKey = llm.apiKey,
                             sessionHeaderName = LlmProviderCatalog.byId(llm.providerId)?.sessionHeaderName,
+                            reasoningEffortInObject = llm.providerId == "openrouter",
                         ),
                     ),
                     baseHttpClient = llmHttpClient,
@@ -359,7 +361,10 @@ class VoiceSessionService : Service() {
                     contextAssembler = appRuntime.contextAssembler,
                     workingContext = appRuntime.workingContext,
                     memoryRecorder = appRuntime.memoryRecorder,
-                    config = AgentConfig(recordMemory = true),
+                    config = AgentConfig(
+                        recordMemory = true,
+                        llmRequest = LlmRequest(reasoningEffort = llm.reasoningEffort),
+                    ),
                     ttsProvider = ::getOrCreateTts,
                 )
                 val assistant = StringBuilder()

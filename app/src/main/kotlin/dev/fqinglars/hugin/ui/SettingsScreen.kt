@@ -46,6 +46,7 @@ import dev.fqinglars.hugin.audio.AudioDeviceSource
 import dev.fqinglars.hugin.llm.LlmProviderCatalog
 import dev.fqinglars.hugin.llm.ModelCatalogClient
 import dev.fqinglars.hugin.llm.ModelOption
+import dev.fqinglars.hugin.llm.ReasoningEffortCatalog
 import dev.fqinglars.hugin.models.ModelDownloader
 import dev.fqinglars.hugin.models.ModelLocator
 import dev.fqinglars.hugin.settings.HuginSettingsStore
@@ -91,16 +92,31 @@ fun SettingsScreen(
     var providerId by remember { mutableStateOf(initialProviderId) }
     val preset = LlmProviderCatalog.byId(providerId) ?: LlmProviderCatalog.presets.first()
     var apiKey by remember(providerId) { mutableStateOf(settings.apiKeyFor(providerId)) }
-    var customBaseUrl by remember { mutableStateOf(settings.customBaseUrl()) }
+    var customBaseUrl by remember {
+        mutableStateOf(settings.customBaseUrl().ifEmpty {
+            settings.llmSettings()?.takeIf { it.providerId == LlmProviderCatalog.CUSTOM_ID }?.baseUrl.orEmpty()
+        })
+    }
+    val catalogBaseUrl = if (preset.isCustom) customBaseUrl.trim().trimEnd('/') else preset.baseUrl
     var selectedModel by remember { mutableStateOf(settings.selectedModel()) }
-    var models by remember { mutableStateOf(preset.defaultModels.map { ModelOption(it) }) }
-    var modelError by remember { mutableStateOf<String?>(null) }
-    var modelLoading by remember { mutableStateOf(false) }
+    var models by remember(providerId, catalogBaseUrl) { mutableStateOf(preset.defaultModels.map { ModelOption(it) }) }
+    var modelError by remember(providerId, catalogBaseUrl) { mutableStateOf<String?>(null) }
+    var modelLoading by remember(providerId, catalogBaseUrl) { mutableStateOf(false) }
     var modelQuery by remember { mutableStateOf("") }
     var providerExpanded by remember { mutableStateOf(false) }
     var modelExpanded by remember { mutableStateOf(false) }
     var lastProvider by remember { mutableStateOf(providerId) }
-    var lastRequested by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var customCatalogRequest by remember(catalogBaseUrl, apiKey, providerId) { mutableStateOf(0) }
+    var effortExpanded by remember(providerId, selectedModel, catalogBaseUrl) { mutableStateOf(false) }
+    var selectedEffort by remember(providerId, selectedModel, catalogBaseUrl) {
+        mutableStateOf(selectedModel?.let { settings.reasoningEffort(providerId, it, catalogBaseUrl) })
+    }
+    val effortCatalog = remember {
+        ReasoningEffortCatalog(context.assets.open("llm-reasoning-efforts.json").bufferedReader().use { it.readText() })
+    }
+    val reportedEfforts = models.firstOrNull { it.id == selectedModel }?.reasoningEfforts
+    val bundledEfforts = selectedModel?.let { effortCatalog.levels(providerId, it) }.orEmpty()
+    val efforts = reportedEfforts ?: (bundledEfforts + listOfNotNull(selectedEffort)).distinct()
 
     val storedPiperVoice = settings.piperVoice()
     var ttsKind by remember { mutableStateOf(settings.ttsEngineKind()) }
@@ -136,52 +152,54 @@ fun SettingsScreen(
         scrollState.scrollTo(0)
     }
 
-    LaunchedEffect(providerId, apiKey) {
+    LaunchedEffect(providerId, apiKey, catalogBaseUrl, customCatalogRequest) {
         val providerChanged = lastProvider != providerId
         if (providerChanged) {
             lastProvider = providerId
-            lastRequested = null
             models = preset.defaultModels.map { ModelOption(it) }
             modelError = null
             modelQuery = ""
             modelExpanded = false
             modelLoading = false
         }
-        if (preset.isCustom) {
+        if (preset.isCustom && (customCatalogRequest == 0 || catalogBaseUrl.isEmpty())) {
+            models = emptyList()
             modelLoading = false
             return@LaunchedEffect
         }
         val key = apiKey.trim()
         if (preset.requiresApiKey && key.isEmpty()) {
-            lastRequested = null
             modelError = "Введите API-ключ — модели загрузятся автоматически"
             modelLoading = false
             return@LaunchedEffect
         }
-        val request = providerId to key
-        if (lastRequested == request) return@LaunchedEffect
-        if (!providerChanged) delay(600)
-        lastRequested = request
-        val requestedProvider = providerId
-        val baseUrl = preset.baseUrl.trim()
+        if (!providerChanged && !preset.isCustom) delay(600)
         modelLoading = true
         modelError = null
         try {
-            val loaded = modelClient.listModels(baseUrl, key)
-            if (providerId == requestedProvider && apiKey.trim() == key) {
-                models = loaded
-            }
+            models = modelClient.listModels(catalogBaseUrl, key)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (providerId == requestedProvider && apiKey.trim() == key) {
-                modelError = e.message ?: "Не удалось загрузить список моделей"
-                if (models.isEmpty()) {
-                    models = preset.defaultModels.map { ModelOption(it) }
-                }
+            modelError = e.message ?: "Не удалось загрузить список моделей"
+            if (models.isEmpty()) {
+                models = preset.defaultModels.map { ModelOption(it) }
             }
         } finally {
-            if (providerId == requestedProvider && apiKey.trim() == key) {
-                modelLoading = false
-            }
+            modelLoading = false
+        }
+    }
+
+    fun selectEffort(effort: String?) {
+        val model = selectedModel ?: return
+        settings.saveReasoningEffort(providerId, model, effort, catalogBaseUrl)
+        selectedEffort = effort
+        effortExpanded = false
+    }
+
+    LaunchedEffect(providerId, selectedModel, catalogBaseUrl, reportedEfforts, selectedEffort) {
+        if (reportedEfforts != null && selectedEffort != null && selectedEffort !in reportedEfforts) {
+            selectEffort(null)
         }
     }
 
@@ -374,24 +392,12 @@ fun SettingsScreen(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (modelLoading) {
             Text(
-                text = "Модель",
-                style = MaterialTheme.typography.labelLarge,
-                fontFamily = FontFamily.Monospace,
+                text = "Загрузка моделей…",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
             )
-            if (modelLoading) {
-                Text(
-                    text = "Загрузка…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
 
         if (models.size > 8) {
@@ -417,24 +423,23 @@ fun SettingsScreen(
             ?: selectedModel
             ?: "Выберите модель"
 
-        Box(modifier = Modifier.fillMaxWidth()) {
-            DropdownField(
-                label = "Модель",
-                value = selectedLabel,
-                onClick = { if (visibleModels.isNotEmpty()) modelExpanded = true },
-            )
-            DropdownMenu(
-                expanded = modelExpanded,
-                onDismissRequest = { modelExpanded = false },
-                modifier = Modifier.heightIn(max = 360.dp),
-            ) {
-                if (visibleModels.isEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text("Нет доступных моделей") },
-                        onClick = {},
-                        enabled = false,
-                    )
-                } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(modifier = Modifier.weight(0.65f)) {
+                DropdownField(
+                    label = "Модель",
+                    value = selectedLabel,
+                    enabled = visibleModels.isNotEmpty(),
+                    compact = true,
+                    onClick = { modelExpanded = true },
+                )
+                DropdownMenu(
+                    expanded = modelExpanded,
+                    onDismissRequest = { modelExpanded = false },
+                    modifier = Modifier.heightIn(max = 360.dp),
+                ) {
                     visibleModels.forEach { option ->
                         DropdownMenuItem(
                             text = { Text(option.label) },
@@ -454,9 +459,39 @@ fun SettingsScreen(
                     }
                 }
             }
+            Box(modifier = Modifier.weight(0.35f)) {
+                DropdownField(
+                    label = "Effort",
+                    value = if (efforts.isEmpty()) "—" else selectedEffort?.takeIf { it in efforts } ?: "Авто",
+                    enabled = efforts.isNotEmpty(),
+                    compact = true,
+                    onClick = { effortExpanded = true },
+                )
+                DropdownMenu(
+                    expanded = effortExpanded && efforts.isNotEmpty(),
+                    onDismissRequest = { effortExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Авто (по умолчанию)") },
+                        onClick = { selectEffort(null) },
+                    )
+                    efforts.forEach { effort ->
+                        DropdownMenuItem(
+                            text = { Text(effort) },
+                            onClick = { selectEffort(effort) },
+                        )
+                    }
+                }
+            }
         }
 
         if (preset.isCustom) {
+            Button(
+                enabled = catalogBaseUrl.isNotEmpty() && !modelLoading,
+                onClick = { customCatalogRequest++ },
+            ) {
+                Text("Загрузить модели")
+            }
             OutlinedTextField(
                 value = selectedModel.orEmpty(),
                 onValueChange = {

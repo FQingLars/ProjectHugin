@@ -11,6 +11,7 @@ data class LlmSettings(
     val model: String,
     val apiKey: String = "",
     val providerId: String = "",
+    val reasoningEffort: String? = null,
 )
 
 enum class TtsEngineKind(val storageKey: String, val label: String) {
@@ -98,6 +99,13 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
         storage.putString(KEY_LLM_MODEL, model?.trim()?.takeIf { it.isNotEmpty() })
     }
 
+    fun reasoningEffort(providerId: String, model: String, baseUrl: String = ""): String? =
+        storage.getString(reasoningEffortKey(providerId, model, baseUrl))
+
+    fun saveReasoningEffort(providerId: String, model: String, effort: String?, baseUrl: String = "") {
+        storage.putString(reasoningEffortKey(providerId, model, baseUrl), effort?.trim()?.takeIf { it.isNotEmpty() })
+    }
+
     fun apiKeyFor(providerId: String): String =
         storage.getString(apiKeyKey(providerId)).orEmpty()
 
@@ -132,6 +140,7 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
             model = model,
             apiKey = apiKey,
             providerId = providerId,
+            reasoningEffort = reasoningEffort(providerId, model, baseUrl),
         )
     }
 
@@ -210,6 +219,14 @@ class HuginSettingsStore(private val storage: SettingsStorage) {
         private const val KEY_MCP_TOKEN = "mcp_token"
 
         private fun apiKeyKey(providerId: String): String = "llm_api_key_" + providerId.trim()
+        private fun reasoningEffortKey(providerId: String, model: String, baseUrl: String): String {
+            val endpoint = if (LlmProviderCatalog.byId(providerId)?.isCustom == false) {
+                ""
+            } else {
+                baseUrl.trim().trimEnd('/')
+            }
+            return "llm_reasoning_effort/" + providerId + "/" + endpoint.length + ":" + endpoint + "/" + model.trim()
+        }
         private fun sttModelKey(engine: SttEngineKind): String = "stt_model_" + engine.storageKey
     }
 }

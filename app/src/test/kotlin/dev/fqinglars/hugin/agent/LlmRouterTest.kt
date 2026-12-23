@@ -223,6 +223,27 @@ class LlmRouterTest {
     }
 
     @Test
+    fun `encodes effort per provider and omits the provider default`() = runBlocking {
+        repeat(3) { server.enqueue(sseResponse("[DONE]")) }
+        val messages = listOf(LlmMessage(LlmRole.USER, "hi"))
+        val router = LlmRouter(listOf(provider()))
+        router.stream(messages, emptyList(), LlmRequest(reasoningEffort = "max")).toList()
+        val generic = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("max", generic["reasoning_effort"]!!.jsonPrimitive.content)
+
+        val openRouter = LlmRouter(listOf(provider().copy(reasoningEffortInObject = true)))
+        openRouter.stream(messages, emptyList(), LlmRequest(reasoningEffort = "low")).toList()
+        val nested = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("low", nested["reasoning"]!!.jsonObject["effort"]!!.jsonPrimitive.content)
+        assertEquals(null, nested["reasoning_effort"])
+
+        router.stream(messages, emptyList()).toList()
+        val default = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals(null, default["reasoning_effort"])
+        assertEquals(null, default["reasoning"])
+    }
+
+    @Test
     fun `validates provider configuration and joins urls`() {
         assertThrows(IllegalArgumentException::class.java) { LlmRouter(emptyList()) }
         assertThrows(IllegalArgumentException::class.java) {

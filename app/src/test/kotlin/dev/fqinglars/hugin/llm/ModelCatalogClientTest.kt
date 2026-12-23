@@ -11,6 +11,22 @@ import org.junit.jupiter.api.Test
 
 class ModelCatalogClientTest {
     @Test
+    fun `reads model specific reasoning levels and preserves explicit empty lists`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(
+                """{"data":[{"id":"glm","reasoning":{"supported_efforts":["low","high","max"]}},
+                    {"id":"kimi","effort":{"supported_levels":["max"]}},
+                    {"id":"plain","reasoning_efforts":[]},{"id":"unknown"}]}""",
+            ))
+            val models = ModelCatalogClient().listModels(server.url("/v1").toString()).associateBy { it.id }
+            assertEquals(listOf("low", "high", "max"), models.getValue("glm").reasoningEfforts)
+            assertEquals(listOf("max"), models.getValue("kimi").reasoningEfforts)
+            assertEquals(emptyList<String>(), models.getValue("plain").reasoningEfforts)
+            assertEquals(null, models.getValue("unknown").reasoningEfforts)
+        }
+    }
+
+    @Test
     fun `lists models sorted with labels and sends bearer key`() = runBlocking {
         val server = MockWebServer()
         server.enqueue(

@@ -38,6 +38,7 @@ data class LlmProviderConfig(
     val extraHeaders: Map<String, String> = emptyMap(),
     val timeoutSeconds: Long = 30,
     val sessionHeaderName: String? = null,
+    val reasoningEffortInObject: Boolean = false,
 ) {
     init {
         require(id.isNotBlank()) { "Provider id must not be blank" }
@@ -289,6 +290,13 @@ class LlmRouter(
             put("messages", messagesArray)
             request.temperature?.let { put("temperature", it) }
             request.maxTokens?.let { put("max_tokens", it) }
+            request.reasoningEffort?.let { effort ->
+                if (provider.reasoningEffortInObject) {
+                    putJsonObject("reasoning") { put("effort", effort) }
+                } else {
+                    put("reasoning_effort", effort)
+                }
+            }
             if (tools.isNotEmpty()) {
                 putJsonArray("tools") {
                     tools.forEach { spec ->

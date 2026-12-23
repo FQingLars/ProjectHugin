@@ -37,6 +37,30 @@ class HuginSettingsStoreTest {
     private val store = HuginSettingsStore(storage)
 
     @Test
+    fun `reasoning effort belongs to the provider model and custom endpoint`() {
+        store.saveLlmProvider("opencode_go")
+        store.saveLlmModel("glm-5.3")
+        store.saveReasoningEffort("opencode_go", "glm-5.3", "max")
+        assertEquals("max", store.llmSettings()?.reasoningEffort)
+
+        store.saveLlmModel("kimi-k3")
+        assertNull(store.llmSettings()?.reasoningEffort)
+        store.saveLlmModel("glm-5.3")
+        store.saveLlmProvider("opencode")
+        assertNull(store.llmSettings()?.reasoningEffort)
+
+        store.saveLlmProvider("custom")
+        store.saveCustomBaseUrl("https://one.example/v1/")
+        store.saveReasoningEffort("custom", "glm-5.3", "high", "https://one.example/v1/")
+        assertEquals("high", store.llmSettings()?.reasoningEffort)
+        store.saveCustomBaseUrl("https://two.example/v1")
+        assertNull(store.llmSettings()?.reasoningEffort)
+        store.saveCustomBaseUrl("https://one.example/v1")
+        store.saveReasoningEffort("custom", "glm-5.3", null, "https://one.example/v1")
+        assertNull(store.llmSettings()?.reasoningEffort)
+    }
+
+    @Test
     fun `defaults enable only in-app trigger and auto audio devices`() {
         assertEquals(setOf(TriggerType.IN_APP_BUTTON), store.triggerSettings().enabled)
         assertNull(store.preferredInputDeviceId())
